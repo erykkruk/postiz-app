@@ -21,3 +21,4 @@ export * from './process.media.workflow';
 export * from './clipping.workflow';
 export * from './sync.inbox.workflow';
 export * from './sync.post.stats.workflow';
+export * from './encrypt.tokens.workflow';

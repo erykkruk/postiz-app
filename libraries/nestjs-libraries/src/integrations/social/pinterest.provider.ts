@@ -61,7 +61,7 @@ export class PinterestProvider
     'pins:write',
     'user_accounts:read',
   ];
-  override maxConcurrentJob = 3; // Pinterest has more lenient rate limits
+  override maxConcurrentJob = 10; // Pinterest limits are per user
   maxLength() {
     return 500;
   }
@@ -121,6 +121,13 @@ export class PinterestProvider
         value: 'You can upload a maximum of 5 images per post on Pinterest.',
       };
     }
+    if (body.indexOf('Something went wrong on our end') > -1) {
+      return {
+        type: 'retry' as const,
+        value:
+          'Pinterest reported a temporary error on their side. Please try posting again.',
+      };
+    }
     if (body.indexOf('Unable to reach the URL') > -1) {
       return {
         type: 'retry' as const,
@@ -128,7 +135,10 @@ export class PinterestProvider
           'Pinterest was unable to reach the URL provided. Please check the link and try again.',
       };
     }
-    if (body.indexOf(`does not match '^\\\\\\\\\\\\\\\\d+$'`) > -1) {
+    if (
+      body.indexOf("does not match '^") > -1 &&
+      body.indexOf("d+$'") > -1
+    ) {
       return {
         type: 'bad-body' as const,
         value:
@@ -139,6 +149,20 @@ export class PinterestProvider
       return {
         type: 'bad-body' as const,
         value: 'The specified board was not found. Please check the board ID.',
+      };
+    }
+    if (body.indexOf('You are not permitted to access that resource') > -1) {
+      return {
+        type: 'bad-body' as const,
+        value:
+          'The connected Pinterest account is not permitted to post to this board. Please check the board ID and that the account owns or can write to the board.',
+      };
+    }
+    if (body.indexOf('We blocked this link because it may lead to spam') > -1) {
+      return {
+        type: 'bad-body' as const,
+        value:
+          'Pinterest blocked the link of this pin because it may lead to spam. Please check the link, or contact Pinterest about your website.',
       };
     }
     if (body.indexOf('cover_image_url or cover_image_content_type') > -1) {
@@ -422,6 +446,16 @@ export class PinterestProvider
     // after checkPostStatus witnessed the intent, so a run that dies
     // mid-create is detectable and the pin is never published twice.
     if (!pendingData.attempting || !pendingData.confirmed) {
+      // Image pins make no API call before the create, so an expired token
+      // would 401 there and the refresh retry would hit the armed state as a
+      // false duplicate: probe the token read-only before arming instead.
+      await this.fetch('https://api.pinterest.com/v5/user_account', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      });
+
       return {
         status: 'pending',
         pendingData: { ...pendingData, attempting: true, confirmed: false },

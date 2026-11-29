@@ -6,6 +6,10 @@ import useSWR from 'swr';
 import { orderBy } from 'lodash';
 import clsx from 'clsx';
 import SafeImage from '@gitroom/react/helpers/safe.image';
+import {
+  isBrandMark,
+  PlatformIcon,
+} from '@gitroom/frontend/components/ui/platform.icon.component';
 import { AddProviderComponent } from '@gitroom/frontend/components/launches/add.provider.component';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useModals } from '@gitroom/frontend/components/layout/new-modal';
@@ -16,6 +20,7 @@ import {
   CopyButton,
   getMcpConfig,
   isChatOnlyMcpClient,
+  isSelfHosted,
   localCliSteps,
   McpAuth,
   McpClient,
@@ -185,7 +190,16 @@ const OnboardingStep1: FC<{ onNext: () => void; onSkip: () => void }> = ({
                 key={integration.id}
                 className="flex items-center gap-[8px] bg-customColor47/30 rounded-[8px] px-[12px] py-[8px]"
               >
-                <div className="relative w-[28px] h-[28px]">
+                {/* a brand mark is bigger than this avatar: it sits next to
+                    it, on the chip (see isBrandMark) */}
+                <div
+                  className={clsx(
+                    'relative',
+                    isBrandMark(integration.identifier)
+                      ? 'flex items-center gap-[8px]'
+                      : 'w-[28px] h-[28px]'
+                  )}
+                >
                   <SafeImage
                     src={integration.picture}
                     className="rounded-full"
@@ -193,12 +207,15 @@ const OnboardingStep1: FC<{ onNext: () => void; onSkip: () => void }> = ({
                     width={28}
                     height={28}
                   />
-                  <SafeImage
-                    src={`/icons/platforms/${integration.identifier}.png`}
-                    className="rounded-full absolute -bottom-[3px] -end-[3px] border border-fifth"
-                    alt={integration.identifier}
-                    width={14}
-                    height={14}
+                  <PlatformIcon
+                    identifier={integration.identifier}
+                    size={14}
+                    channel={integration.internalId}
+                    className={clsx(
+                      !isBrandMark(integration.identifier) &&
+                        'absolute -bottom-[3px] -end-[3px]'
+                    )}
+                    iconClassName="rounded-full border border-fifth"
                   />
                 </div>
                 <span className="text-[13px]">{integration.name}</span>
@@ -293,6 +310,8 @@ const OnboardingStep2: FC<{ onBack: () => void; onNext: () => void }> = ({
   const mcpBase = mcpUrl || backendUrl;
   const apiKey = user?.publicApi || '';
   const available = !!apiKey && !!user?.tier?.public_api;
+  // the official connectors work for self-hosted installs too
+  const officialConnectors = billingEnabled || isSelfHosted;
 
   const { config, hint } =
     agent === apiTab
@@ -308,22 +327,22 @@ const OnboardingStep2: FC<{ onBack: () => void; onNext: () => void }> = ({
         );
 
   const connector =
-    agent === 'Claude' && billingEnabled
+    agent === 'Claude' && officialConnectors
       ? {
           href: mcpConnectorUrls.Claude,
           label: t('add_to_claude', 'Add to Claude'),
         }
-      : agent === 'ChatGPT' && billingEnabled
+      : agent === 'ChatGPT' && officialConnectors
       ? {
           href: mcpConnectorUrls.ChatGPT,
           label: t('add_to_chatgpt', 'Add to ChatGPT'),
         }
-      : agent === 'Cursor' && billingEnabled
+      : agent === 'Cursor' && officialConnectors
       ? {
           href: mcpConnectorUrls.Cursor,
           label: t('add_to_cursor', 'Add to Cursor'),
         }
-      : agent === 'Grok Bot' && billingEnabled
+      : agent === 'Grok Bot' && officialConnectors
       ? {
           href: mcpConnectorUrls['Grok Bot'],
           label: t('add_to_grok_bot', 'Add to Grok Bot'),
@@ -435,10 +454,16 @@ const OnboardingStep2: FC<{ onBack: () => void; onNext: () => void }> = ({
           {t('connector', 'Connector')}
         </div>
         <div className="text-[13px] text-customColor18 mt-[2px]">
-          {t(
-            'connector_onboarding_description',
-            'The fastest way: add Postiz with one click, you will be asked to sign in'
-          )}
+          {isSelfHosted
+            ? t(
+                'connector_self_hosted_description',
+                'The official connector works with self-hosted Postiz too. When asked to sign in, choose "Use self-hosted" and enter {{url}} with your API key.',
+                { url: mcpBase, interpolation: { escapeValue: false } }
+              )
+            : t(
+                'connector_onboarding_description',
+                'The fastest way: add Postiz with one click, you will be asked to sign in'
+              )}
         </div>
       </div>
       <a
@@ -620,7 +645,7 @@ const OnboardingStep2: FC<{ onBack: () => void; onNext: () => void }> = ({
         <div className="bg-newTableHeader rounded-[8px] p-[16px] text-[14px] text-customColor18 text-center w-full max-w-[860px] mx-auto">
           {t(
             'agent_access_unavailable',
-            'Agent access is not available for your current plan or role. You can set it up later under Settings > Developers.'
+            'Agent access is not available for your current plan or role. You can set it up later under Settings > Agents / Dev.'
           )}
         </div>
       )}
@@ -651,7 +676,7 @@ const OnboardingStep2: FC<{ onBack: () => void; onNext: () => void }> = ({
         <div className="text-[13px] text-customColor18 text-center">
           {t(
             'agent_settings_later',
-            'More agents and full instructions are available under Settings > Developers'
+            'More agents and full instructions are available under Settings > Agents / Dev'
           )}
         </div>
         <button

@@ -20,8 +20,7 @@ export class EnterpriseController {
   private verifyEnterpriseToken<T extends object>(params: string): T {
     const payload = AuthService.verifyJWT(params) as any;
     if (
-      !payload ||
-      typeof payload !== 'object' ||
+      !payload || typeof payload !== 'object' ||
       'providerName' in payload || // login token (full User row)
       'orgId' in payload || // team invite token
       'expires' in payload // password reset token
@@ -72,7 +71,13 @@ export class EnterpriseController {
         webhookUrl: string;
       }>(params);
 
-      if (!load || !load.redirectUrl || !load.apiKey || !load.provider) {
+      if (
+        !load ||
+        !load.redirectUrl ||
+        !load.apiKey ||
+        typeof load.apiKey !== 'string' ||
+        !load.provider
+      ) {
         return;
       }
 
@@ -118,7 +123,13 @@ export class EnterpriseController {
         id: string;
       }>(params);
 
-      if (!load || !load.apiKey || !load.id) {
+      if (
+        !load ||
+        !load.apiKey ||
+        !load.id ||
+        typeof load.apiKey !== 'string' ||
+        typeof load.id !== 'string'
+      ) {
         return { success: false };
       }
 
