@@ -12,7 +12,8 @@ import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/pris
 export class InboxRepository {
   constructor(
     private _items: PrismaRepository<'inboxItem'>,
-    private _sync: PrismaRepository<'inboxSync'>
+    private _sync: PrismaRepository<'inboxSync'>,
+    private _posts: PrismaRepository<'post'>
   ) {}
 
   /** Our published posts behind commented publications, for the post preview. */
@@ -20,7 +21,7 @@ export class InboxRepository {
     if (!releaseIds.length) {
       return Promise.resolve([]);
     }
-    return this._items.model.post.findMany({
+    return this._posts.model.post.findMany({
       where: {
         organizationId: org,
         deletedAt: null,
