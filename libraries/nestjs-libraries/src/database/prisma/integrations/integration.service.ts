@@ -7,6 +7,11 @@ import {
 } from '@nestjs/common';
 import { IntegrationRepository } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { InboxRepository } from '@gitroom/nestjs-libraries/database/prisma/integrations/inbox.repository';
+import {
+  findPostPreview,
+  indexPostPreviews,
+  releaseIdCandidates,
+} from '@gitroom/nestjs-libraries/database/prisma/integrations/inbox.post-preview';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import {
   AnalyticsData,
@@ -490,7 +495,19 @@ export class IntegrationService {
 
   /** Channel token, refreshed when expired. Null means the channel must be reconnected. */
   async freshToken(org: Organization, integration: any) {
-    if (!dayjs(integration?.tokenExpiration).isBefore(dayjs())) {
+    // Since v2.26 getIntegrationsList omits token and refreshToken, so a row
+    // from the list has none and every inbox sync ended as RELOGIN. Load the
+    // full, decrypted row whenever the token is missing.
+    if (integration?.id && !integration.token) {
+      integration = await this._integrationRepository.getIntegrationById(
+        org.id,
+        integration.id
+      );
+    }
+    if (!integration?.token) {
+      return null;
+    }
+    if (!dayjs(integration.tokenExpiration).isBefore(dayjs())) {
       return integration.token;
     }
     const data = await this._refreshIntegrationService.refresh(integration);
@@ -662,8 +679,26 @@ export class IntegrationService {
       this._inboxRepository.syncState(org.id),
     ]);
 
+    const previews =
+      kind === 'comment'
+        ? indexPostPreviews(
+            await this._inboxRepository.publishedPosts(
+              org.id,
+              uniq(
+                items.flatMap((i: any) =>
+                  releaseIdCandidates(i.postId, i.postUrl)
+                )
+              )
+            )
+          )
+        : new Map();
+
     return {
       items: items.map((i: any) => ({
+        postPreview:
+          kind === 'comment'
+            ? findPostPreview(previews, i.integrationId, i.postId, i.postUrl)
+            : undefined,
         id: i.externalId,
         integrationId: i.integrationId,
         authorName: i.authorName,

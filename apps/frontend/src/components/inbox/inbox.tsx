@@ -30,6 +30,82 @@ type Comment = {
   parentId?: string;
   postText?: string;
   postUrl?: string;
+  postPreview?: PostPreview;
+};
+
+// The post a comment sits under, from our own published post (see
+// inbox.post-preview.ts on the backend).
+type PostPreview = {
+  text: string;
+  url?: string;
+  media?: { type: 'image' | 'video'; url: string; thumbnail?: string };
+};
+
+const PostPreviewCard: FC<{
+  preview?: PostPreview;
+  fallbackText?: string;
+  fallbackUrl?: string;
+}> = ({ preview, fallbackText, fallbackUrl }) => {
+  const [expanded, setExpanded] = useState(false);
+  const text = preview?.text || fallbackText || '';
+  const url = preview?.url || fallbackUrl;
+  if (!text && !preview?.media && !url) return null;
+
+  return (
+    <div className="flex gap-[12px] bg-customColor2 rounded-[8px] p-[10px]">
+      {preview?.media?.type === 'video' && (
+        <video
+          src={preview.media.url}
+          poster={preview.media.thumbnail}
+          controls
+          muted
+          playsInline
+          preload="metadata"
+          className="w-[140px] max-h-[250px] rounded-[6px] bg-black shrink-0 object-contain"
+        />
+      )}
+      {preview?.media?.type === 'image' && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={preview.media.url}
+          alt=""
+          className="w-[140px] max-h-[250px] rounded-[6px] shrink-0 object-cover"
+        />
+      )}
+      <div className="flex flex-col gap-[6px] min-w-0 flex-1">
+        <div className="text-[11px] text-[#8B8B8B] uppercase tracking-wide">
+          Under post
+        </div>
+        <div
+          className={`text-[13px] whitespace-pre-wrap break-words ${
+            expanded ? '' : 'line-clamp-6'
+          }`}
+        >
+          {text || <i>no text</i>}
+        </div>
+        <div className="flex gap-[14px] text-[12px]">
+          {text.length > 280 && (
+            <button
+              className="text-[#8B8B8B] hover:text-white"
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? 'Show less' : 'Show more'}
+            </button>
+          )}
+          {url && (
+            <a
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+              className="text-customColor21 underline"
+            >
+              open post
+            </a>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 };
 
 type Message = {
@@ -910,11 +986,12 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
                   );
                 })()}
 
-                {active.comment.postText && (
-                  <div className="text-[12px] text-[#8B8B8B] bg-customColor2 rounded-[8px] p-[10px]">
-                    Under post: {active.comment.postText.slice(0, 160)}
-                  </div>
-                )}
+                <PostPreviewCard
+                  key={active.id}
+                  preview={active.comment.postPreview}
+                  fallbackText={active.comment.postText}
+                  fallbackUrl={active.comment.postUrl}
+                />
                 <div className="text-[15px] whitespace-pre-wrap break-words">
                   {active.comment.message || <i>no content</i>}
                 </div>

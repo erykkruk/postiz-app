@@ -15,6 +15,27 @@ export class InboxRepository {
     private _sync: PrismaRepository<'inboxSync'>
   ) {}
 
+  /** Our published posts behind commented publications, for the post preview. */
+  publishedPosts(org: string, releaseIds: string[]) {
+    if (!releaseIds.length) {
+      return Promise.resolve([]);
+    }
+    return this._items.model.post.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        releaseId: { in: releaseIds },
+      },
+      select: {
+        integrationId: true,
+        releaseId: true,
+        releaseURL: true,
+        content: true,
+        image: true,
+      },
+    });
+  }
+
   list(org: string, kind: string, integrationIds?: string[]) {
     return this._items.model.inboxItem.findMany({
       where: {
