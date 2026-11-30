@@ -21,6 +21,8 @@ model Organization {
   allowTrial          Boolean              @default(false)
   isTrailing          Boolean              @default(false)
   shortlink           ShortLinkPreference  @default(ASK)
+  // Where new inbox comments and messages are announced by email.
+  inboxNotifyEmails   String[]             @default([])
   autoPost            AutoPost[]
   Comments            Comments[]
   credits             Credits[]

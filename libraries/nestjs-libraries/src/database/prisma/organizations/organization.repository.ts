@@ -700,6 +700,21 @@ export class OrganizationRepository {
     });
   }
 
+  getInboxNotifications(orgId: string) {
+    return this._organization.model.organization.findUnique({
+      where: { id: orgId },
+      select: { inboxNotifyEmails: true },
+    });
+  }
+
+  updateInboxNotifications(orgId: string, emails: string[]) {
+    return this._organization.model.organization.update({
+      where: { id: orgId },
+      data: { inboxNotifyEmails: emails },
+      select: { inboxNotifyEmails: true },
+    });
+  }
+
   updateShortlinkPreference(orgId: string, shortlink: ShortLinkPreference) {
     return this._organization.model.organization.update({
       where: {

@@ -1,4 +1,5 @@
 import { CreateOrgUserDto } from '@gitroom/nestjs-libraries/dtos/auth/create.org.user.dto';
+import { normalizeEmails } from '@gitroom/nestjs-libraries/database/prisma/integrations/inbox.notification';
 import { HttpException, Injectable } from '@nestjs/common';
 import { OrganizationRepository } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -211,6 +212,19 @@ export class OrganizationService {
 
   getShortlinkPreference(orgId: string) {
     return this._organizationRepository.getShortlinkPreference(orgId);
+  }
+
+  async getInboxNotifications(orgId: string) {
+    const row = await this._organizationRepository.getInboxNotifications(orgId);
+    return { emails: row?.inboxNotifyEmails || [] };
+  }
+
+  async updateInboxNotifications(orgId: string, emails: string[]) {
+    const row = await this._organizationRepository.updateInboxNotifications(
+      orgId,
+      normalizeEmails(emails)
+    );
+    return { emails: row.inboxNotifyEmails };
   }
 
   updateShortlinkPreference(orgId: string, shortlink: ShortLinkPreference) {

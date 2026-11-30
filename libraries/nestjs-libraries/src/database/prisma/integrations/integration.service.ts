@@ -12,6 +12,12 @@ import {
   indexPostPreviews,
   releaseIdCandidates,
 } from '@gitroom/nestjs-libraries/database/prisma/integrations/inbox.post-preview';
+import {
+  buildDigest,
+  InboxActivity,
+  normalizeEmails,
+  selectNotifiable,
+} from '@gitroom/nestjs-libraries/database/prisma/integrations/inbox.notification';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import {
   AnalyticsData,
@@ -558,7 +564,33 @@ export class IntegrationService {
     org: string,
     integration: any,
     kind: 'comment' | 'conversation'
-  ) {
+  ): Promise<InboxActivity[]> {
+    const activity = (
+      fresh: Array<{
+        authorName?: string;
+        content: string;
+        happenedAt: Date;
+        isOwn?: boolean;
+        payload?: any;
+      }>
+    ): InboxActivity[] =>
+      fresh.map((item) => {
+        const messages = item.payload?.messages || [];
+        return {
+          kind,
+          channel: integration.name,
+          provider: integration.providerIdentifier,
+          authorName: item.authorName,
+          content: item.content,
+          happenedAt: item.happenedAt,
+          isOwn: item.isOwn,
+          lastFromUs:
+            kind === 'conversation' && messages.length
+              ? !!messages[messages.length - 1].isFromUs
+              : false,
+        };
+      });
+
     const provider = this._integrationManager.getSocialIntegration(
       integration.providerIdentifier
     );
@@ -572,11 +604,13 @@ export class IntegrationService {
           kind,
           'RELOGIN'
         );
-        return;
+        return [];
       }
 
+      let fresh: Parameters<typeof activity>[0] = [];
+
       if (kind === 'comment') {
-        if (!provider?.recentComments) return;
+        if (!provider?.recentComments) return [];
 
         const all = await this._integrationRepository.getIntegrationsList(org);
         const ownIds = new Set(
@@ -596,7 +630,7 @@ export class IntegrationService {
           integration.name
         );
 
-        await this._inboxRepository.upsertMany(
+        fresh = await this._inboxRepository.upsertMany(
           org,
           integration.id,
           kind,
@@ -620,7 +654,7 @@ export class IntegrationService {
           }))
         );
       } else {
-        if (!provider?.conversations) return;
+        if (!provider?.conversations) return [];
 
         const conversations = await this.withTimeout(
           provider.conversations(integration.internalId, token, { limit: 25 }),
@@ -628,7 +662,7 @@ export class IntegrationService {
           integration.name
         );
 
-        await this._inboxRepository.upsertMany(
+        fresh = await this._inboxRepository.upsertMany(
           org,
           integration.id,
           kind,
@@ -650,6 +684,7 @@ export class IntegrationService {
       }
 
       await this._inboxRepository.saveSync(org, integration.id, kind);
+      return activity(fresh);
     } catch (err: any) {
       await this._inboxRepository.saveSync(
         org,
@@ -657,6 +692,7 @@ export class IntegrationService {
         kind,
         this.describeError(err)
       );
+      return [];
     }
   }
 
@@ -665,11 +701,41 @@ export class IntegrationService {
     const integrations = await this._integrationRepository.getIntegrationsList(
       org
     );
-    await Promise.all(
+    const fresh = await Promise.all(
       integrations
         .filter((i: any) => i.type === 'social' && !i.disabled)
         .map((i: any) => this.syncChannel(org, i, kind))
     );
+    return fresh.flat();
+  }
+
+  /**
+   * Emails one digest of new comments and messages to the addresses set in
+   * Settings > Inbox notifications. A failed email never fails the sync.
+   */
+  async notifyInboxActivity(org: string, items: InboxActivity[]) {
+    try {
+      const notifiable = selectNotifiable(items);
+      if (!notifiable.length) {
+        return;
+      }
+      const emails = normalizeEmails(
+        await this._inboxRepository.notifyEmails(org)
+      );
+      if (!emails.length) {
+        return;
+      }
+      const onlyMessages = notifiable.every((i) => i.kind === 'conversation');
+      const { subject, html } = buildDigest(
+        notifiable,
+        `${process.env.FRONTEND_URL}/${onlyMessages ? 'messages' : 'comments'}`
+      );
+      for (const email of emails) {
+        await this._notificationService.sendEmail(email, subject, html);
+      }
+    } catch (err: any) {
+      console.error('Inbox notification email failed:', err?.message);
+    }
   }
 
   /** Dane do panelu, prosto z bazy - bez ani jednego wywolania do platformy. */

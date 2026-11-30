@@ -13,7 +13,8 @@ export class InboxRepository {
   constructor(
     private _items: PrismaRepository<'inboxItem'>,
     private _sync: PrismaRepository<'inboxSync'>,
-    private _posts: PrismaRepository<'post'>
+    private _posts: PrismaRepository<'post'>,
+    private _organizations: PrismaRepository<'organization'>
   ) {}
 
   /** Our published posts behind commented publications, for the post preview. */
@@ -97,6 +98,25 @@ export class InboxRepository {
       isOwn?: boolean;
     }>
   ) {
+    // Rows we already had, so the caller learns which items are new activity
+    // (a new comment, or a conversation with a newer last message).
+    const known = new Map(
+      (
+        await this._items.model.inboxItem.findMany({
+          where: {
+            integrationId,
+            kind,
+            externalId: { in: items.map((i) => i.externalId) },
+          },
+          select: { externalId: true, happenedAt: true },
+        })
+      ).map((row) => [row.externalId, row.happenedAt.getTime()])
+    );
+    const fresh = items.filter((item) => {
+      const seenAt = known.get(item.externalId);
+      return seenAt === undefined || item.happenedAt.getTime() > seenAt;
+    });
+
     for (const item of items) {
       const data = {
         authorName: item.authorName,
@@ -130,6 +150,16 @@ export class InboxRepository {
         update: data,
       });
     }
+
+    return fresh;
+  }
+
+  async notifyEmails(org: string): Promise<string[]> {
+    const row = await this._organizations.model.organization.findUnique({
+      where: { id: org },
+      select: { inboxNotifyEmails: true },
+    });
+    return row?.inboxNotifyEmails || [];
   }
 
   markRead(org: string, ids: string[], read: boolean) {

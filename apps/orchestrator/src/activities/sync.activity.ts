@@ -38,8 +38,19 @@ export class SyncActivity {
       // parallel - otherwise many accounts would fire an avalanche of Meta
       // calls at once.
       for (const org of organizations) {
-        await this._integrationService.syncOrganization(org.id, 'comment');
-        await this._integrationService.syncOrganization(org.id, 'conversation');
+        const comments = await this._integrationService.syncOrganization(
+          org.id,
+          'comment'
+        );
+        const conversations =
+          await this._integrationService.syncOrganization(
+            org.id,
+            'conversation'
+          );
+        await this._integrationService.notifyInboxActivity(org.id, [
+          ...comments,
+          ...conversations,
+        ]);
       }
     });
   }
