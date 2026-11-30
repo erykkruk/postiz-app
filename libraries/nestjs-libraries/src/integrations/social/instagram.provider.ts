@@ -1480,10 +1480,13 @@ export class InstagramProvider
   async postStats(
     id: string,
     postId: string,
-    accessToken: string,
+    token: string,
     integration?: Integration,
     type = 'graph.facebook.com'
   ): Promise<PostStatMetrics> {
+    // Stored tokens are "pageToken___userToken"; the joined string is rejected
+    // by Graph (code 190), which left every Instagram stat empty.
+    const [accessToken] = token.split('___');
     const media = await this.softJson(
       `https://${type}/v21.0/${postId}` +
         `?fields=media_type,permalink,like_count,comments_count` +

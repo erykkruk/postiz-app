@@ -16,6 +16,7 @@ import { CopyClient } from '@gitroom/frontend/components/preview/copy.client';
 import { getT } from '@gitroom/react/translation/get.translation.service.backend';
 import { RenderPreviewDateClient } from '@gitroom/frontend/components/preview/render.preview.date.client';
 import { CreationMethodBadge } from '@gitroom/frontend/components/launches/creation.method.badge';
+import { PostReleaseStats } from '@gitroom/frontend/components/preview/post.release.stats';
 
 dayjs.extend(utc);
 export const metadata: Metadata = {
@@ -150,6 +151,13 @@ export default async function Auth(
                       )}
                     </div>
                     <div className="flex flex-col gap-[16px]">
+                      {index === 0 && (
+                        <PostReleaseStats
+                          postId={p.id}
+                          publishDate={p.publishDate}
+                          releaseURL={p.releaseURL}
+                        />
+                      )}
                       <PostContentClient
                         postId={p.id}
                         html={sanitizePostContent(p.content)}
