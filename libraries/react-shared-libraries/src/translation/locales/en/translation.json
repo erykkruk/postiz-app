@@ -221,6 +221,8 @@
   "branded_content_policy": "Branded Content Policy",
   "select_1": "--Select--",
   "select_flair": "--Select Flair--",
+  "reddit_nsfw": "NSFW",
+  "reddit_spoiler": "Spoiler",
   "link": "Link",
   "add_subreddit": "Add Subreddit",
   "please_add_at_least_one_subreddit": "Please add at least one Subreddit",

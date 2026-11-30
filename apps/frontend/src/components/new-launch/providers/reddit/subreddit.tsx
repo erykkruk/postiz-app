@@ -11,6 +11,7 @@ import { useWatch } from 'react-hook-form';
 import { Select } from '@gitroom/react/form/select';
 import { useSettings } from '@gitroom/frontend/components/launches/helpers/use.values';
 import { Canonical } from '@gitroom/react/form/canonical';
+import { Checkbox } from '@gitroom/react/form/checkbox';
 import { useIntegration } from '@gitroom/frontend/components/launches/helpers/use.integration';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useLaunchStore } from '@gitroom/frontend/components/new-launch/store';
@@ -166,6 +167,20 @@ export const Subreddit: FC<{
     },
     [value]
   );
+  const setFlag = useCallback(
+    (flag: 'nsfw' | 'spoiler') => (e: { target: { value: boolean } }) => {
+      onChange({
+        target: {
+          name,
+          value: {
+            ...value,
+            [flag]: !!e.target.value,
+          },
+        },
+      });
+    },
+    [value]
+  );
   const search = useDebouncedCallback(
     useCallback(async (e: FormEvent<HTMLInputElement>) => {
       // @ts-ignore
@@ -223,6 +238,22 @@ export const Subreddit: FC<{
               </option>
             ))}
           </Select>
+          <div className="flex gap-[40px] mb-[12px]">
+            <Checkbox
+              variant="hollow"
+              disableForm={true}
+              label={t('reddit_nsfw', 'NSFW')}
+              checked={!!value.nsfw}
+              onChange={setFlag('nsfw')}
+            />
+            <Checkbox
+              variant="hollow"
+              disableForm={true}
+              label={t('reddit_spoiler', 'Spoiler')}
+              checked={!!value.spoiler}
+              onChange={setFlag('spoiler')}
+            />
+          </div>
           {value.type === 'link' && (
             <Canonical
               date={date}

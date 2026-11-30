@@ -1,10 +1,30 @@
 import {
   AuthTokenDetails,
+  CommentsQuery,
   PendingCheckResponse,
   PostDetails,
   PostResponse,
+  PostStatMetrics,
+  SocialComment,
+  SocialCommentReply,
   SocialProvider,
+  ThreadPreview,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
+import {
+  REDDIT_ORIGIN,
+  RedditConversation,
+  flattenCommentTree,
+  groupMessages,
+  inboxCommentReplies,
+  parseRedditUrl,
+  postStatsFromInfo,
+  rateLimitWaitMs,
+  redditWriteError,
+  stripPrefix,
+  toCommentFullname,
+  toPostFullname,
+  uniqueById,
+} from '@gitroom/nestjs-libraries/integrations/social/reddit.helpers';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
 import { RedditSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/reddit.dto';
 import { timer } from '@gitroom/helpers/utils/timer';
@@ -53,17 +73,84 @@ type RedditPendingData = {
   };
 };
 
+const RATE_LIMIT_MAX_WAIT_MS = 60 * 1000;
+// Pause between reads of several comment trees in one sync. Reddit allows
+// about 100 requests a minute per app; one a second leaves room for everyone.
+const PAUSE_BETWEEN_READS_MS = 1000;
+const RECENT_POSTS_LIMIT = 10;
+const COMMENTS_PER_POST = 100;
+const COMMENT_TREE_DEPTH = 8;
+const INBOX_PAGE_SIZE = 100;
+const PREVIEW_TEXT_LIMIT = 2000;
+const SUBJECT_LIMIT = 100;
+
 export class RedditProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 1; // Reddit has strict rate limits (1 request per second)
   identifier = 'reddit';
   name = 'Reddit';
   isBetweenSteps = false;
-  scopes = ['read', 'identity', 'submit', 'flair'];
+  // history: our own submissions listing; privatemessages: the Reddit inbox
+  // (private messages and replies to our comments). Channels connected before
+  // these were added must be reconnected to grant them.
+  scopes = ['read', 'identity', 'submit', 'flair', 'history', 'privatemessages'];
   editor = 'normal' as const;
   dto = RedditSettingsDto;
 
   maxLength() {
     return 10000;
+  }
+
+  // Reddit's API rules ask every client for a unique, descriptive User-Agent
+  // and throttle generic ones (node's default) hard. REDDIT_USER_AGENT lets the
+  // deployment add the "(by /u/<developer>)" part Reddit recommends.
+  private userAgent() {
+    return (
+      process.env.REDDIT_USER_AGENT ||
+      `web:postiz-self-hosted:${process.env.NEXT_PUBLIC_VERSION || 'dev'} (self-hosted Postiz)`
+    );
+  }
+
+  override async fetch(
+    url: string,
+    options: RequestInit = {},
+    identifier = '',
+    totalRetries = 0,
+    ignoreConcurrency = false,
+    message = ''
+  ): Promise<Response> {
+    const isReddit = /^https:\/\/(?:[a-z]+\.)?reddit\.com\//.test(url);
+    const response = await super.fetch(
+      url,
+      isReddit
+        ? {
+            ...options,
+            headers: {
+              ...((options.headers as Record<string, string>) || {}),
+              'User-Agent': this.userAgent(),
+            },
+          }
+        : options,
+      identifier,
+      totalRetries,
+      ignoreConcurrency,
+      message
+    );
+
+    // The base fetch retries 429s on its own; here the budget Reddit reports
+    // is respected up front, so a sync never runs into them in the first place.
+    // Only the outermost call waits (the retries come back through it).
+    if (isReddit && totalRetries === 0) {
+      const wait = rateLimitWaitMs(
+        response.headers.get('x-ratelimit-remaining'),
+        response.headers.get('x-ratelimit-reset'),
+        RATE_LIMIT_MAX_WAIT_MS
+      );
+      if (wait) {
+        await timer(wait);
+      }
+    }
+
+    return response;
   }
 
   override async checkValidity(
@@ -484,6 +571,8 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
           ? kind
           : 'self',
       ...(value.flair ? { flair_id: value.flair.id } : {}),
+      ...(value.nsfw ? { nsfw: 'true' } : {}),
+      ...(value.spoiler ? { spoiler: 'true' } : {}),
       ...(value.type === 'link'
         ? {
             url: value.url,
@@ -879,5 +968,351 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
           name: p.text,
         })) || [],
     };
+  }
+
+  // --- Inbox, statistics and assisted replies ---
+
+  private authHeaders(accessToken: string) {
+    return {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    };
+  }
+
+  private async getJson(accessToken: string, url: string, label: string) {
+    return (
+      await this.fetch(
+        url,
+        { method: 'GET', headers: this.authHeaders(accessToken) },
+        label,
+        0,
+        true
+      )
+    ).json();
+  }
+
+  // The account name is needed for the submissions listing and to tell our own
+  // messages apart; it never changes for a channel, so it is asked once.
+  private accountNames = new Map<string, string>();
+
+  private async accountName(id: string, accessToken: string) {
+    const known = this.accountNames.get(id);
+    if (known) {
+      return known;
+    }
+    const me = await this.getJson(
+      accessToken,
+      'https://oauth.reddit.com/api/v1/me',
+      'reddit me'
+    );
+    if (!me?.name) {
+      throw new BadBody(this.identifier, '{}', '{}', 'Reddit did not return the account name');
+    }
+    this.accountNames.set(id, me.name);
+    return me.name as string;
+  }
+
+  // Comments and private message replies both go through /api/comment; Reddit
+  // refuses with HTTP 200 and an errors array, which is turned into a readable
+  // error instead of a crash on the missing data.
+  private async writeComment(
+    accessToken: string,
+    parentFullname: string,
+    text: string
+  ): Promise<SocialCommentReply> {
+    const response = await (
+      await this.fetch(
+        'https://oauth.reddit.com/api/comment',
+        {
+          method: 'POST',
+          headers: this.authHeaders(accessToken),
+          body: new URLSearchParams({
+            api_type: 'json',
+            thing_id: parentFullname,
+            text,
+          }),
+        },
+        'reddit reply',
+        0,
+        true
+      )
+    ).json();
+
+    const error = redditWriteError(response);
+    if (error) {
+      throw new BadBody(this.identifier, '{}', '{}', error);
+    }
+
+    const created = response?.json?.data?.things?.[0]?.data;
+    return {
+      id: created?.name || created?.id || '',
+      permalink: created?.permalink
+        ? `${REDDIT_ORIGIN}${created.permalink}`
+        : undefined,
+    };
+  }
+
+  // Reads the comment tree under one of our posts. postId is the id stored in
+  // Post.releaseId (id36, without the t3_ prefix).
+  async comments(
+    id: string,
+    postId: string,
+    accessToken: string,
+    options?: CommentsQuery
+  ): Promise<SocialComment[]> {
+    const article = stripPrefix(postId);
+    const limit = Math.min(options?.limit ?? COMMENTS_PER_POST, COMMENTS_PER_POST);
+    const [link, tree] = await this.getJson(
+      accessToken,
+      `https://oauth.reddit.com/comments/${article}?limit=${limit}&depth=${COMMENT_TREE_DEPTH}&sort=new&raw_json=1`,
+      'reddit comments'
+    );
+
+    const post = link?.data?.children?.[0]?.data || {};
+    const since = options?.since;
+
+    return flattenCommentTree(tree, id, {
+      id: article,
+      title: post.title,
+      permalink: post.permalink,
+    }).filter(
+      (comment) => !since || new Date(comment.createdAt).getTime() / 1000 > since
+    );
+  }
+
+  async reply(
+    id: string,
+    commentId: string,
+    message: string,
+    accessToken: string
+  ): Promise<SocialCommentReply> {
+    return this.writeComment(accessToken, toCommentFullname(commentId), message);
+  }
+
+  // Comments under our newest posts plus replies to our comments anywhere on
+  // Reddit (they arrive in the Reddit inbox). Read one after another with a
+  // pause, Reddit counts requests per minute.
+  async recentComments(
+    id: string,
+    accessToken: string,
+    options?: CommentsQuery
+  ): Promise<SocialComment[]> {
+    const name = await this.accountName(id, accessToken);
+    const submitted = await this.getJson(
+      accessToken,
+      `https://oauth.reddit.com/user/${name}/submitted?limit=${
+        options?.limit ?? RECENT_POSTS_LIMIT
+      }&sort=new&raw_json=1`,
+      'reddit submitted'
+    );
+
+    const collected: SocialComment[] = [];
+
+    try {
+      const inbox = await this.getJson(
+        accessToken,
+        `https://oauth.reddit.com/message/inbox?limit=${INBOX_PAGE_SIZE}&mark=false&raw_json=1`,
+        'reddit inbox'
+      );
+      collected.push(...inboxCommentReplies(inbox, id));
+    } catch (err) {
+      if (err instanceof RefreshToken) {
+        throw err;
+      }
+      // Without the privatemessages scope (channel connected before it was
+      // added) the inbox is refused; comments under our posts still work.
+    }
+
+    const withComments = (submitted?.data?.children || [])
+      .map((c: any) => c?.data)
+      .filter((p: any) => p?.id && (p.num_comments || 0) > 0);
+
+    for (const post of withComments) {
+      await timer(PAUSE_BETWEEN_READS_MS);
+      collected.push(
+        ...(await this.comments(id, post.id, accessToken, {
+          since: options?.since,
+        }))
+      );
+    }
+
+    const since = options?.since;
+    return uniqueById(collected).filter(
+      (comment) => !since || new Date(comment.createdAt).getTime() / 1000 > since
+    );
+  }
+
+  // Classic Reddit private messages. Reddit's newer chat is not available
+  // through the API, so chat requests never show up here.
+  async conversations(
+    id: string,
+    accessToken: string,
+    options?: CommentsQuery
+  ): Promise<RedditConversation[]> {
+    const name = await this.accountName(id, accessToken);
+    const inbox = await this.getJson(
+      accessToken,
+      `https://oauth.reddit.com/message/inbox?limit=${INBOX_PAGE_SIZE}&mark=false&raw_json=1`,
+      'reddit inbox'
+    );
+    await timer(PAUSE_BETWEEN_READS_MS);
+    const sent = await this.getJson(
+      accessToken,
+      `https://oauth.reddit.com/message/sent?limit=${INBOX_PAGE_SIZE}&raw_json=1`,
+      'reddit sent'
+    );
+
+    return groupMessages(inbox, sent, name).slice(0, options?.limit ?? 25);
+  }
+
+  // Answers inside the existing thread when the other person wrote last; a
+  // thread only we wrote in gets a new message to that person instead (a reply
+  // to our own message would land in our own inbox).
+  async sendConversationMessage(
+    id: string,
+    recipientId: string,
+    message: string,
+    accessToken: string,
+    options?: { replyToId?: string; subject?: string }
+  ): Promise<{ id: string }> {
+    if (options?.replyToId && /^t4_[a-z0-9]+$/i.test(options.replyToId)) {
+      const reply = await this.writeComment(accessToken, options.replyToId, message);
+      return { id: reply.id };
+    }
+
+    if (!recipientId) {
+      throw new BadBody(this.identifier, '{}', '{}', 'No recipient for this message');
+    }
+
+    const response = await (
+      await this.fetch(
+        'https://oauth.reddit.com/api/compose',
+        {
+          method: 'POST',
+          headers: this.authHeaders(accessToken),
+          body: new URLSearchParams({
+            api_type: 'json',
+            to: recipientId,
+            subject: (options?.subject ? `re: ${options.subject}` : 'Message').slice(
+              0,
+              SUBJECT_LIMIT
+            ),
+            text: message,
+          }),
+        },
+        'reddit compose',
+        0,
+        true
+      )
+    ).json();
+
+    const error = redditWriteError(response);
+    if (error) {
+      throw new BadBody(this.identifier, '{}', '{}', error);
+    }
+
+    return { id: '' };
+  }
+
+  // Public counters of one publication: upvotes, score, upvote ratio,
+  // comments. A post sent to several subreddits is stored as "id1,id2".
+  async postStats(
+    id: string,
+    postId: string,
+    accessToken: string
+  ): Promise<PostStatMetrics> {
+    const ids = String(postId || '')
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map(toPostFullname);
+
+    if (!ids.length) {
+      return {};
+    }
+
+    const info = await this.getJson(
+      accessToken,
+      `https://oauth.reddit.com/api/info?id=${ids.join(',')}&raw_json=1`,
+      'reddit post stats'
+    );
+
+    return postStatsFromInfo(info);
+  }
+
+  // --- Assisted reply in someone else's thread ---
+  // Human in the loop only: a person pastes a link, reads the preview, writes
+  // the reply and presses send. Never called by workflows, schedules or the AI
+  // agent (no @Tool on purpose); Reddit bans automated commenting.
+
+  private async readTarget(accessToken: string, url: string) {
+    const target = parseRedditUrl(url);
+    if ('error' in target) {
+      throw new BadBody(this.identifier, '{}', '{}', target.error);
+    }
+
+    const postFullname = toPostFullname(target.postId);
+    const info = await this.getJson(
+      accessToken,
+      `https://oauth.reddit.com/api/info?id=${[
+        ...new Set([target.fullname, postFullname]),
+      ].join(',')}&raw_json=1`,
+      'reddit thread'
+    );
+
+    const things = (info?.data?.children || []).map((c: any) => c?.data || {});
+    const thing = things.find((t: any) => t.name === target.fullname);
+    const post = things.find((t: any) => t.name === postFullname) || {};
+
+    if (!thing) {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'Reddit did not find this post or comment. It may be deleted or private.'
+      );
+    }
+
+    return { target, thing, post };
+  }
+
+  async threadPreview(accessToken: string, url: string): Promise<ThreadPreview> {
+    const { target, thing, post } = await this.readTarget(accessToken, url);
+    const locked = !!(thing.locked || post.locked);
+    const archived = !!(thing.archived || post.archived);
+
+    return {
+      target: target.fullname,
+      kind: target.kind,
+      subreddit: post.subreddit_name_prefixed || thing.subreddit_name_prefixed,
+      title: post.title || '',
+      author: thing.author,
+      text: String(
+        (target.kind === 'comment' ? thing.body : thing.selftext) || ''
+      ).slice(0, PREVIEW_TEXT_LIMIT),
+      permalink: thing.permalink ? `${REDDIT_ORIGIN}${thing.permalink}` : undefined,
+      createdAt: new Date((thing.created_utc || 0) * 1000).toISOString(),
+      canReply: !locked && !archived,
+      reason: locked
+        ? 'This thread is locked.'
+        : archived
+        ? 'This thread is archived.'
+        : undefined,
+    };
+  }
+
+  async replyToThread(
+    accessToken: string,
+    url: string,
+    message: string
+  ): Promise<SocialCommentReply> {
+    // Read again right before writing: the thread may have been locked since
+    // the preview, and the target always comes from the link the person saw.
+    const preview = await this.threadPreview(accessToken, url);
+    if (!preview.canReply) {
+      throw new BadBody(this.identifier, '{}', '{}', preview.reason || 'Reply not allowed');
+    }
+
+    return this.writeComment(accessToken, preview.target, message);
   }
 }

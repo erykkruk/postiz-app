@@ -174,8 +174,24 @@ export interface ISocialMediaIntegration {
     id: string,
     recipientId: string,
     message: string,
-    accessToken: string
+    accessToken: string,
+    // Platforms that thread replies to a message (Reddit) need the message to
+    // answer; the others ignore it.
+    options?: { replyToId?: string; subject?: string }
   ): Promise<{ id: string }>; // Answers one conversation
+
+  // --- Assisted reply in someone else's thread ---
+  // HUMAN IN THE LOOP ONLY. A person pastes a link, reads the preview, writes
+  // the reply and sends it by hand. Never call these from workflows,
+  // schedules, autopost or the AI agent: platforms like Reddit ban automated
+  // commenting on other people's posts.
+  threadPreview?(accessToken: string, url: string): Promise<ThreadPreview>;
+
+  replyToThread?(
+    accessToken: string,
+    url: string,
+    message: string
+  ): Promise<SocialCommentReply>;
 
   // --- Per post statistics ---
   // How one published post performed. Separate from `analytics`, which reports
@@ -237,6 +253,20 @@ export type SocialComment = {
   postUrl?: string;
 };
 
+// What a pasted link points at, shown before a manual reply is written.
+export type ThreadPreview = {
+  target: string; // Platform id the reply attaches to
+  kind: 'post' | 'comment';
+  subreddit?: string;
+  title: string; // Title of the post the target sits under
+  author?: string;
+  text: string;
+  permalink?: string;
+  createdAt: string;
+  canReply: boolean;
+  reason?: string; // Why a reply is not possible (locked, archived)
+};
+
 export type SocialCommentReply = {
   id: string; // Platform id of the reply we just created
   permalink?: string;
@@ -266,6 +296,8 @@ export type SocialConversation = {
   // require tagged messages, so the UI must not offer a normal reply box.
   canReplyFreely?: boolean;
   messages: SocialMessage[];
+  subject?: string; // Platforms with message subjects (Reddit)
+  replyToId?: string; // Message a reply should answer, when the platform threads them
 };
 
 export type PostResponse = {

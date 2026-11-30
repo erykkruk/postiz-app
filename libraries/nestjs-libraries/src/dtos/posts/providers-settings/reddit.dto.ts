@@ -3,6 +3,7 @@ import {
   IsBoolean,
   IsDefined,
   IsIn,
+  IsOptional,
   IsString,
   IsUrl,
   Matches,
@@ -66,6 +67,20 @@ export class RedditSettingsDtoInner {
   @ValidateNested()
   @Type(() => RedditFlairDto)
   flair: RedditFlairDto;
+
+  @IsOptional()
+  @IsBoolean()
+  @JSONSchema({
+    description: 'Mark the post as NSFW (not safe for work)',
+  })
+  nsfw?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  @JSONSchema({
+    description: 'Mark the post as a spoiler',
+  })
+  spoiler?: boolean;
 }
 
 export class RedditSettingsValueDto {

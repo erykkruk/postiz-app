@@ -110,13 +110,46 @@ export class InboxController {
   async sendMessage(
     @GetOrgFromRequest() org: Organization,
     @Param('id') id: string,
-    @Body() body: { recipientId: string; message: string }
+    @Body()
+    body: {
+      recipientId: string;
+      message: string;
+      replyToId?: string;
+      subject?: string;
+    }
   ) {
     return this._integrationService.sendInboxMessage(
       org,
       id,
       body.recipientId,
-      body.message
+      body.message,
+      { replyToId: body.replyToId, subject: body.subject }
+    );
+  }
+
+  // Assisted reply in someone else's thread: preview first, then a send the
+  // person confirms by hand. No scheduling and no public API route on purpose.
+  @Post('/threads/:id/preview')
+  async previewThread(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: { url: string }
+  ) {
+    return this._integrationService.previewThread(org, id, body.url);
+  }
+
+  @Post('/threads/:id/reply')
+  async replyToThread(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: { url: string; message: string; confirmed: boolean }
+  ) {
+    return this._integrationService.replyToThread(
+      org,
+      id,
+      body.url,
+      body.message,
+      body.confirmed
     );
   }
 }

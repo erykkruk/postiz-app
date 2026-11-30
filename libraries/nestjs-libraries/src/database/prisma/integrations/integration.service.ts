@@ -760,6 +760,9 @@ export class IntegrationService {
           customer: i.customer ? { id: i.customer.id, name: i.customer.name } : null,
           supportsComments: !!provider?.recentComments,
           supportsChats: !!provider?.conversations,
+          supportsHide: !!provider?.hideComment,
+          supportsDelete: !!provider?.deleteComment,
+          supportsThreadReply: !!provider?.replyToThread,
         };
       });
   }
@@ -1095,9 +1098,79 @@ export class IntegrationService {
     }
     const token = await this.freshToken(org, integration);
     if (!token) {
-      throw new Error('RELOGIN');
+      throw new HttpException('RELOGIN', HttpStatus.BAD_REQUEST);
     }
-    return provider.reply(integration.internalId, commentId, message, token);
+    return this.readable(() =>
+      provider.reply!(integration.internalId, commentId, message, token)
+    );
+  }
+
+  /**
+   * Runs a write the person triggered by hand and turns a platform refusal
+   * (rate limit, locked thread) into a 400 with a readable message, so the
+   * panel can say why instead of a bare "Action failed".
+   */
+  private async readable<T>(write: () => Promise<T>): Promise<T> {
+    try {
+      return await write();
+    } catch (err: any) {
+      if (err instanceof HttpException) {
+        throw err;
+      }
+      throw new HttpException(this.describeError(err), HttpStatus.BAD_REQUEST);
+    }
+  }
+
+  private async threadChannel(org: Organization, id: string) {
+    const integration = await this.getIntegrationById(org.id, id);
+    if (!integration || integration.disabled) {
+      throw new HttpException('Invalid integration', HttpStatus.BAD_REQUEST);
+    }
+    const provider = this._integrationManager.getSocialIntegration(
+      integration.providerIdentifier
+    );
+    if (!provider?.threadPreview || !provider?.replyToThread) {
+      throw new HttpException(
+        'This channel does not support replies to threads',
+        HttpStatus.BAD_REQUEST
+      );
+    }
+    const token = await this.freshToken(org, integration);
+    if (!token) {
+      throw new HttpException('RELOGIN', HttpStatus.BAD_REQUEST);
+    }
+    return { provider, token };
+  }
+
+  /** What a pasted thread link points at, read before a manual reply. */
+  async previewThread(org: Organization, id: string, url: string) {
+    const { provider, token } = await this.threadChannel(org, id);
+    return this.readable(() => provider.threadPreview!(token, url));
+  }
+
+  /**
+   * Manual reply in someone else's thread. Only ever called from the panel
+   * after the person confirmed the exact text; there is deliberately no
+   * scheduled, bulk or public API path to it.
+   */
+  async replyToThread(
+    org: Organization,
+    id: string,
+    url: string,
+    message: string,
+    confirmed: boolean
+  ) {
+    if (confirmed !== true) {
+      throw new HttpException(
+        'The reply must be confirmed by a person',
+        HttpStatus.BAD_REQUEST
+      );
+    }
+    if (!String(message || '').trim()) {
+      throw new HttpException('The reply is empty', HttpStatus.BAD_REQUEST);
+    }
+    const { provider, token } = await this.threadChannel(org, id);
+    return this.readable(() => provider.replyToThread!(token, url, message));
   }
 
   /** Prywatne rozmowy. Kanaly bez uprawnien zwracaja wpis z polem error. */
@@ -1157,7 +1230,8 @@ export class IntegrationService {
     org: Organization,
     id: string,
     recipientId: string,
-    message: string
+    message: string,
+    options?: { replyToId?: string; subject?: string }
   ) {
     const integration = await this.getIntegrationById(org.id, id);
     if (!integration) {
@@ -1171,13 +1245,16 @@ export class IntegrationService {
     }
     const token = await this.freshToken(org, integration);
     if (!token) {
-      throw new Error('RELOGIN');
+      throw new HttpException('RELOGIN', HttpStatus.BAD_REQUEST);
     }
-    return provider.sendConversationMessage(
-      integration.internalId,
-      recipientId,
-      message,
-      token
+    return this.readable(() =>
+      provider.sendConversationMessage!(
+        integration.internalId,
+        recipientId,
+        message,
+        token,
+        options
+      )
     );
   }
 

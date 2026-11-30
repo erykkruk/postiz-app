@@ -16,6 +16,9 @@ type Channel = {
   customer?: { id: string; name: string } | null;
   supportsComments: boolean;
   supportsChats: boolean;
+  supportsHide?: boolean;
+  supportsDelete?: boolean;
+  supportsThreadReply?: boolean;
 };
 
 type Comment = {
@@ -44,6 +47,21 @@ type Conversation = {
   updatedAt: string;
   canReplyFreely?: boolean;
   messages: Message[];
+  subject?: string;
+  replyToId?: string;
+};
+
+type ThreadPreview = {
+  target: string;
+  kind: 'post' | 'comment';
+  subreddit?: string;
+  title: string;
+  author?: string;
+  text: string;
+  permalink?: string;
+  createdAt: string;
+  canReply: boolean;
+  reason?: string;
 };
 
 // One row of the middle list, whether it is a comment or a conversation, so the
@@ -88,6 +106,210 @@ const explain = (error: any): string => {
   if (e.includes('(#3)') || e.includes('capability'))
     return 'The Meta app is not approved for messaging on this channel yet.';
   return e;
+};
+
+// The backend answers refused writes with a 400 and a readable message.
+const errorOf = async (res: Response) => {
+  try {
+    const body = await res.json();
+    return explain(body?.message || String(res.status));
+  } catch {
+    return String(res.status);
+  }
+};
+
+// Assisted reply in someone else's Reddit thread. Strictly by hand: the person
+// pastes a link, reads what it points at, writes the reply and confirms the
+// exact text before it is sent. Nothing here is scheduled or repeated.
+const ThreadReply: FC<{ channels: Channel[] }> = ({ channels }) => {
+  const fetch = useFetch();
+  const toaster = useToaster();
+  const [channelId, setChannelId] = useState(channels[0]?.id || '');
+  const [url, setUrl] = useState('');
+  const [preview, setPreview] = useState<ThreadPreview | null>(null);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [sent, setSent] = useState('');
+
+  const channel = channels.find((c) => c.id === channelId) || channels[0];
+
+  const load = useCallback(async () => {
+    if (!channel || !url.trim()) return;
+    setBusy(true);
+    setError('');
+    setSent('');
+    setPreview(null);
+    try {
+      const res = await fetch(`/inbox/threads/${channel.id}/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: url.trim() }),
+      });
+      if (!res.ok) throw new Error(await errorOf(res));
+      setPreview(await res.json());
+    } catch (e: any) {
+      setError(e?.message || 'Could not read this link');
+    } finally {
+      setBusy(false);
+    }
+  }, [fetch, channel, url]);
+
+  const send = useCallback(async () => {
+    if (!channel || !preview || !text.trim()) return;
+    if (
+      !confirm(
+        `Send this reply as ${channel.name} to ${
+          preview.subreddit || 'Reddit'
+        }?\n\n${text.trim()}`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const res = await fetch(`/inbox/threads/${channel.id}/reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: url.trim(),
+          message: text.trim(),
+          confirmed: true,
+        }),
+      });
+      if (!res.ok) throw new Error(await errorOf(res));
+      const reply = await res.json();
+      toaster.show('Reply sent', 'success');
+      setSent(reply?.permalink || preview.permalink || '');
+      setText('');
+      setPreview(null);
+      setUrl('');
+    } catch (e: any) {
+      setError(e?.message || 'Reply failed');
+    } finally {
+      setBusy(false);
+    }
+  }, [fetch, toaster, channel, preview, text, url]);
+
+  return (
+    <div className="flex flex-col gap-[14px]">
+      <div className="pb-[12px] border-b border-[#2a3040]">
+        <div className="text-[14px] font-bold">Reply to a thread</div>
+        <div className="text-[12px] text-[#8B8B8B]">
+          Paste a link to a Reddit post or comment, read it, write your reply
+          and send it yourself. Nothing is sent automatically.
+        </div>
+      </div>
+
+      {channels.length > 1 && (
+        <select
+          className="bg-customColor2 rounded-[8px] p-[9px] text-[14px]"
+          value={channel?.id}
+          onChange={(e) => {
+            setChannelId(e.target.value);
+            setPreview(null);
+          }}
+        >
+          {channels.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      )}
+
+      <div className="flex gap-[8px]">
+        <input
+          className="flex-1 bg-customColor2 rounded-[8px] p-[9px] text-[14px]"
+          placeholder="https://www.reddit.com/r/.../comments/..."
+          value={url}
+          onChange={(e) => {
+            setUrl(e.target.value);
+            setPreview(null);
+          }}
+          onKeyDown={(e) => e.key === 'Enter' && load()}
+        />
+        <button
+          className="bg-customColor2 rounded-[8px] px-[14px] text-[13px] disabled:opacity-40"
+          disabled={busy || !url.trim()}
+          onClick={load}
+        >
+          {busy && !preview ? 'Loading...' : 'Load'}
+        </button>
+      </div>
+
+      {!!error && (
+        <div className="text-[13px] text-[#B45309] bg-customColor2 rounded-[8px] p-[11px]">
+          {error}
+        </div>
+      )}
+
+      {!!sent && (
+        <div className="text-[13px] bg-customColor2 rounded-[8px] p-[11px]">
+          Reply sent.{' '}
+          <a
+            href={sent}
+            target="_blank"
+            rel="noreferrer"
+            className="text-customColor21 underline"
+          >
+            open on Reddit
+          </a>
+        </div>
+      )}
+
+      {preview && (
+        <>
+          <div className="bg-customColor2 rounded-[8px] p-[12px] flex flex-col gap-[6px]">
+            <div className="text-[11px] text-[#8B8B8B]">
+              {preview.subreddit} &middot;{' '}
+              {preview.kind === 'comment' ? 'comment' : 'post'} by{' '}
+              {preview.author || 'unknown'} &middot; {when(preview.createdAt)}
+            </div>
+            <div className="text-[14px] font-bold">{preview.title}</div>
+            {!!preview.text && (
+              <div className="text-[13px] whitespace-pre-wrap break-words max-h-[260px] overflow-y-auto">
+                {preview.text}
+              </div>
+            )}
+            {preview.permalink && (
+              <a
+                href={preview.permalink}
+                target="_blank"
+                rel="noreferrer"
+                className="text-[12px] text-customColor21 underline"
+              >
+                open on Reddit
+              </a>
+            )}
+          </div>
+
+          {preview.canReply ? (
+            <div className="flex flex-col gap-[8px]">
+              <textarea
+                className="bg-customColor2 rounded-[8px] p-[10px] text-[14px] min-h-[120px]"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="Your reply..."
+              />
+              <button
+                className="bg-customColor21 rounded-[8px] px-[18px] py-[8px] text-[13px] self-start disabled:opacity-40"
+                disabled={busy || !text.trim()}
+                onClick={send}
+              >
+                {busy ? 'Sending...' : 'Send reply'}
+              </button>
+            </div>
+          ) : (
+            <div className="text-[13px] text-[#B45309] bg-customColor2 rounded-[8px] p-[11px]">
+              {preview.reason || 'Replies are not possible here.'}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
 };
 
 // Channel avatar in the same visual language as the channel menu in Launches:
@@ -268,6 +490,7 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [onlyUnread, setOnlyUnread] = useState(false);
+  const [threadMode, setThreadMode] = useState(false);
 
   const loadChannels = useCallback(async () => {
     const [list, readIds] = await Promise.all([
@@ -355,6 +578,10 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
   const unreadCount = items.filter((i) => !read.has(i.id)).length;
   const active = shown.find((i) => i.id === activeId) || null;
   const anyLoading = loading;
+  const threadChannels = useMemo(
+    () => channels.filter((c) => c.supportsThreadReply),
+    [channels]
+  );
 
   const counts = useMemo(() => {
     const out: Record<string, number> = {};
@@ -438,6 +665,7 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
   const open = useCallback(
     (item: Item) => {
       setActiveId(item.id);
+      setThreadMode(false);
       setText('');
       if (!read.has(item.id)) setReadState([item.id], true);
     },
@@ -453,12 +681,15 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });
-        if (!res.ok) throw new Error(String(res.status));
+        if (!res.ok) throw new Error(await errorOf(res));
         toaster.show(ok, 'success');
         setText('');
         loadData(true);
-      } catch {
-        toaster.show('Action failed', 'warning');
+      } catch (e: any) {
+        toaster.show(
+          e?.message ? `Action failed: ${e.message}` : 'Action failed',
+          'warning'
+        );
       } finally {
         setBusy(false);
       }
@@ -515,8 +746,21 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
           <span className="text-[12px] text-[#8B8B8B]">
             {anyLoading ? 'loading...' : `${unreadCount} unread`}
           </span>
+          {tab === 'comments' && threadChannels.length > 0 && (
+            <button
+              className="ms-auto text-[12px] text-customColor21"
+              onClick={() => {
+                setActiveId('');
+                setThreadMode(true);
+              }}
+            >
+              Reply to a thread
+            </button>
+          )}
           <button
-            className="ms-auto text-[12px] text-customColor21"
+            className={`${
+              tab === 'comments' && threadChannels.length > 0 ? '' : 'ms-auto '
+            }text-[12px] text-customColor21`}
             onClick={() => loadData(true)}
             disabled={anyLoading}
           >
@@ -591,7 +835,9 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
 
       {/* Szczegoly */}
       <div className="flex-1 min-w-0 ps-[6px] overflow-y-auto">
-        {!active ? (
+        {!active && threadMode && tab === 'comments' ? (
+          <ThreadReply channels={threadChannels} />
+        ) : !active ? (
           <div className="h-full flex items-center justify-center text-[#8B8B8B] text-[14px]">
             Select a {tab === 'comments' ? 'comment' : 'conversation'} from the
             list
@@ -684,6 +930,7 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
                       open on platform
                     </a>
                   )}
+                  {active.channel.supportsHide && (
                   <button
                     className="text-[#8B8B8B] hover:text-white"
                     onClick={() =>
@@ -697,6 +944,8 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
                   >
                     Hide
                   </button>
+                  )}
+                  {active.channel.supportsDelete && (
                   <button
                     className="text-[#B45309]"
                     onClick={() => {
@@ -716,6 +965,7 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
                   >
                     Delete
                   </button>
+                  )}
                 </div>
 
                 <div className="flex flex-col gap-[8px]">
@@ -745,6 +995,11 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
 
             {active.conversation && (
               <>
+                {!!active.conversation.subject && (
+                  <div className="text-[13px] text-[#8B8B8B]">
+                    Subject: {active.conversation.subject}
+                  </div>
+                )}
                 <div className="flex flex-col gap-[7px]">
                   {active.conversation.messages.map((m) => (
                     <div
@@ -785,6 +1040,8 @@ export const Inbox: FC<{ mode: 'comments' | 'chats' }> = ({ mode }) => {
                           {
                             recipientId: active.conversation!.participantId,
                             message: text,
+                            replyToId: active.conversation!.replyToId,
+                            subject: active.conversation!.subject,
                           },
                           'Message sent',
                           active.channel
