@@ -7,6 +7,7 @@ import ImageWithFallback from '@gitroom/react/helpers/image.with.fallback';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { OpenClose } from '@gitroom/frontend/components/launches/launches.component';
+import { explain } from '@gitroom/frontend/components/inbox/inbox.errors';
 
 type Channel = {
   id: string;
@@ -166,22 +167,6 @@ const when = (iso: string) => {
         hour: '2-digit',
         minute: '2-digit',
       });
-};
-
-const explain = (error: any): string => {
-  if (error && typeof error === 'object') {
-    error = error.message || JSON.stringify(error);
-  }
-  const e = String(error || '');
-  if (e === 'RELOGIN')
-    return 'This channel needs to be reconnected in Settings.';
-  if (e.startsWith('TIMEOUT'))
-    return 'The platform is responding too slowly. Try refreshing.';
-  if (e.includes('pages_messaging') || e.includes('(#200)'))
-    return 'Missing messaging permission. Reconnect this channel.';
-  if (e.includes('(#3)') || e.includes('capability'))
-    return 'The Meta app is not approved for messaging on this channel yet.';
-  return e;
 };
 
 // The backend answers refused writes with a 400 and a readable message.
@@ -435,36 +420,45 @@ const ChannelRow: FC<{
   unread: number;
   error?: string;
   onClick: () => void;
-}> = ({ channel, on, supported, unread, error, onClick }) => (
-  <div
-    title={on ? 'Click to hide' : 'Click to show'}
-    onClick={onClick}
-    // An enabled channel is fully visible and a disabled one is dimmed - the same
-    // visual language as the channel panel in Analytics.
-    className={`flex items-center gap-[12px] py-[9px] px-[4px] cursor-pointer transition-opacity ${
-      on ? 'opacity-100' : 'opacity-35 hover:opacity-60'
-    }`}
-  >
-    <Avatar channel={channel} size={36} />
-    <div className="flex-1 min-w-0">
-      <div className={`text-[14px] truncate ${on ? '' : 'text-[#8B8B8B]'}`}>
-        {channel.name}
+}> = ({ channel, on, supported, unread, error, onClick }) => {
+  // A channel that cannot deliver this kind keeps an old error forever, because
+  // the sync skips it. There is nothing to fix there, so it gets no mark.
+  const problem = supported && error ? explain(error) : '';
+
+  return (
+    <div
+      title={on ? 'Click to hide' : 'Click to show'}
+      onClick={onClick}
+      // An enabled channel is fully visible and a disabled one is dimmed - the same
+      // visual language as the channel panel in Analytics.
+      className={`flex items-center gap-[12px] py-[9px] px-[4px] cursor-pointer transition-opacity ${
+        on ? 'opacity-100' : 'opacity-35 hover:opacity-60'
+      }`}
+    >
+      <Avatar channel={channel} size={36} />
+      <div className="flex-1 min-w-0">
+        <div className={`text-[14px] truncate ${on ? '' : 'text-[#8B8B8B]'}`}>
+          {channel.name}
+        </div>
+        {!supported && (
+          <div className="text-[11px] text-[#6f7889]">not available</div>
+        )}
+        {problem && (
+          <div className="text-[11px] leading-[14px] text-[#F59E0B]">
+            {problem}
+          </div>
+        )}
       </div>
-      {!supported && (
-        <div className="text-[11px] text-[#6f7889]">not available</div>
-      )}
+      {problem ? (
+        <span className="text-[13px] text-[#F59E0B]">!</span>
+      ) : unread > 0 ? (
+        <span className="text-[11px] bg-customColor21 rounded-full px-[7px] min-w-[20px] text-center">
+          {unread}
+        </span>
+      ) : null}
     </div>
-    {error ? (
-      <span className="text-[13px] text-[#B45309]" title={explain(error)}>
-        !
-      </span>
-    ) : unread > 0 ? (
-      <span className="text-[11px] bg-customColor21 rounded-full px-[7px] min-w-[20px] text-center">
-        {unread}
-      </span>
-    ) : null}
-  </div>
-);
+  );
+};
 
 // Channels grouped under their customer, like the channel menu in the calendar
 // (Launches). The collapsed state is kept in localStorage per group so it

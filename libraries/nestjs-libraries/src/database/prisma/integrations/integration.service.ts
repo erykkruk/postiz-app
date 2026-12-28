@@ -42,6 +42,7 @@ import { difference, uniq } from 'lodash';
 import utc from 'dayjs/plugin/utc';
 import { AutopostRepository } from '@gitroom/nestjs-libraries/database/prisma/autopost/autopost.repository';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
+import { tokenNeedsRefresh } from '@gitroom/nestjs-libraries/database/prisma/integrations/token.expiry';
 import { TemporalService } from 'nestjs-temporal-core';
 import { randomBytes } from 'crypto';
 import { ApplicationFailure } from '@temporalio/common';
@@ -499,7 +500,7 @@ export class IntegrationService {
     ]);
   }
 
-  /** Channel token, refreshed when expired. Null means the channel must be reconnected. */
+  /** Channel token, refreshed when it ends soon. Null means the channel must be reconnected. */
   async freshToken(org: Organization, integration: any) {
     // Since v2.26 getIntegrationsList omits token and refreshToken, so a row
     // from the list has none and every inbox sync ended as RELOGIN. Load the
@@ -513,7 +514,7 @@ export class IntegrationService {
     if (!integration?.token) {
       return null;
     }
-    if (!dayjs(integration.tokenExpiration).isBefore(dayjs())) {
+    if (!tokenNeedsRefresh(integration.tokenExpiration)) {
       return integration.token;
     }
     const data = await this._refreshIntegrationService.refresh(integration);
