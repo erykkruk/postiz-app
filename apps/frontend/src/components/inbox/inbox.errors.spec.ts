@@ -7,7 +7,7 @@ describe('explain', () => {
     'Facebook rejected the post due to missing permissions. Make sure your Facebook account has full content access to the Page linked to this Instagram account, then reconnect the channel.',
   ])('names missing permissions: %s', (error) => {
     expect(explain(error)).toBe(
-      'Missing permissions. Reconnect this channel in Calendar and allow all of them.'
+      'Missing permissions. Add this account again in Calendar (Add Channel) and allow everything.'
     );
   });
 
