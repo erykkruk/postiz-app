@@ -31,6 +31,10 @@ import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/s
 import { setHeartbeatDetails } from '@gitroom/nestjs-libraries/temporal/temporal.heartbeat';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
+import { flattenYoutubeThreads } from '@gitroom/nestjs-libraries/integrations/social/youtube.helpers';
+
+const YOUTUBE_THREADS_PER_PAGE = 100;
+const YOUTUBE_VIDEOS_PER_CALL = 50;
 
 const clientAndYoutube = () => {
   const client = new google.auth.OAuth2({
@@ -998,8 +1002,55 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     );
   }
 
+  // The newest threads under every video of the channel, in one call. The inbox
+  // skipped YouTube until now, although most of our comments are there.
+  async recentComments(
+    id: string,
+    accessToken: string,
+    options?: CommentsQuery
+  ): Promise<SocialComment[]> {
+    const { client, youtube } = clientAndYoutube();
+    client.setCredentials({ access_token: accessToken });
+    const youtubeClient = youtube(client);
+
+    const { data } = await youtubeClient.commentThreads.list({
+      part: ['snippet', 'replies'],
+      allThreadsRelatedToChannelId: id,
+      // `limit` counts publications for the other providers. A page of threads
+      // costs one quota unit whatever its size, so it is always a full one.
+      maxResults: YOUTUBE_THREADS_PER_PAGE,
+      order: 'time',
+    });
+
+    const threads = data?.items || [];
+    const titles = await this.videoTitles(
+      youtubeClient,
+      threads.map((thread) => thread.snippet?.videoId)
+    );
+    return flattenYoutubeThreads(threads, id, titles, options?.since);
+  }
+
+  private async videoTitles(
+    youtubeClient: ReturnType<ReturnType<typeof clientAndYoutube>['youtube']>,
+    videoIds: Array<string | null | undefined>
+  ): Promise<Map<string, string>> {
+    const ids = [...new Set(videoIds.filter((v): v is string => !!v))];
+    const titles = new Map<string, string>();
+    for (let from = 0; from < ids.length; from += YOUTUBE_VIDEOS_PER_CALL) {
+      const { data } = await youtubeClient.videos.list({
+        part: ['snippet'],
+        id: ids.slice(from, from + YOUTUBE_VIDEOS_PER_CALL),
+      });
+      for (const video of data?.items || []) {
+        if (video.id) titles.set(video.id, video.snippet?.title || '');
+      }
+    }
+    return titles;
+  }
+
   // YouTube replies always attach to the top-level comment of a thread, so
-  // passing a reply's id as parentId is rejected by the API.
+  // passing a reply's id as parentId is rejected by the API. A reply's id is
+  // "<top-level id>.<reply id>", so the thread is always the first part.
   async reply(
     id: string,
     commentId: string,
@@ -1014,7 +1065,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       part: ['snippet'],
       requestBody: {
         snippet: {
-          parentId: commentId,
+          parentId: commentId.split('.')[0],
           textOriginal: message,
         },
       },

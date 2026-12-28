@@ -38,6 +38,25 @@ export class InboxRepository {
     });
   }
 
+  /**
+   * What the team panel shows: everything written by other people plus our
+   * answers to them. Our own top-level comments (the link under every post) are
+   * left out: they made up 489 of the newest 500 rows and pushed the players'
+   * comments out of the list.
+   */
+  listForPanel(org: string, kind: string) {
+    return this._items.model.inboxItem.findMany({
+      where: {
+        organizationId: org,
+        kind,
+        integration: { deletedAt: null, disabled: false },
+        OR: [{ isOwn: false }, { parentId: { not: null } }],
+      },
+      orderBy: { happenedAt: 'desc' },
+      take: 500,
+    });
+  }
+
   list(org: string, kind: string, integrationIds?: string[]) {
     return this._items.model.inboxItem.findMany({
       where: {
@@ -117,6 +136,10 @@ export class InboxRepository {
       return seenAt === undefined || item.happenedAt.getTime() > seenAt;
     });
 
+    const reopened = new Set(
+      fresh.map((i) => i.externalId).filter((id) => known.has(id))
+    );
+
     for (const item of items) {
       const data = {
         authorName: item.authorName,
@@ -147,7 +170,12 @@ export class InboxRepository {
           kind,
           ...data,
         },
-        update: data,
+        // A conversation is one row for its whole history, so a newer message has
+        // to bring it back to the unread ones.
+        update:
+          kind === 'conversation' && reopened.has(item.externalId)
+            ? { ...data, isRead: false }
+            : data,
       });
     }
 

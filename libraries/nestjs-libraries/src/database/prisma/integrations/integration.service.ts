@@ -738,10 +738,32 @@ export class IntegrationService {
     }
   }
 
+  /**
+   * Fetches one channel again after an answer went out, so our reply shows up
+   * right away instead of after the hourly run. Never throws: syncChannel keeps
+   * its own errors.
+   */
+  async syncAfterReply(
+    org: Organization,
+    id: string,
+    kind: 'comment' | 'conversation'
+  ) {
+    const integration = await this.getIntegrationById(org.id, id);
+    if (integration) {
+      await this.syncChannel(org.id, integration, kind);
+    }
+  }
+
   /** Dane do panelu, prosto z bazy - bez ani jednego wywolania do platformy. */
-  async getInboxFromDb(org: Organization, kind: 'comment' | 'conversation') {
+  async getInboxFromDb(
+    org: Organization,
+    kind: 'comment' | 'conversation',
+    forTeamPanel = false
+  ) {
     const [items, syncs] = await Promise.all([
-      this._inboxRepository.list(org.id, kind),
+      forTeamPanel
+        ? this._inboxRepository.listForPanel(org.id, kind)
+        : this._inboxRepository.list(org.id, kind),
       this._inboxRepository.syncState(org.id),
     ]);
 
@@ -856,6 +878,8 @@ export class IntegrationService {
           picture: i.picture,
           provider: i.providerIdentifier,
           profile: i.profile,
+          // The id on the platform: a page without a handle has no other link.
+          internalId: i.internalId,
           // The customer relation is already loaded by getIntegrationsList -
           // the panel groups channels by it the same way the calendar menu does.
           customer: i.customer ? { id: i.customer.id, name: i.customer.name } : null,
