@@ -1457,9 +1457,11 @@ export class InstagramProvider
   async comments(
     id: string,
     postId: string,
-    accessToken: string,
+    token: string,
     options?: CommentsQuery
   ): Promise<SocialComment[]> {
+    // The stored token is "pageToken___userToken", Graph rejects the joined string.
+    const [accessToken] = token.split('___');
     const limit = options?.limit ?? 100;
 
     const { data } = await (
@@ -1503,8 +1505,9 @@ export class InstagramProvider
     id: string,
     commentId: string,
     message: string,
-    accessToken: string
+    token: string
   ): Promise<SocialCommentReply> {
+    const [accessToken] = token.split('___');
     const data = await (
       await this.fetch(
         `https://graph.facebook.com/v20.0/${commentId}/replies?message=${encodeURIComponent(
