@@ -7,6 +7,7 @@ import AuthenticationComponent from '@gitroom/frontend/components/settings/authe
 import EmailNotificationsComponent from '@gitroom/frontend/components/settings/email-notifications.component';
 import ShortlinkPreferenceComponent from '@gitroom/frontend/components/settings/shortlink-preference.component';
 import InboxNotificationsComponent from '@gitroom/frontend/components/settings/inbox-notifications.component';
+import AutoLinkPreviewComponent from '@gitroom/frontend/components/settings/auto-link-preview.component';
 import DeleteAccountComponent from '@gitroom/frontend/components/settings/delete-account.component';
 
 const MetricComponent = dynamic(
@@ -26,6 +27,7 @@ export const GlobalSettings = () => {
       <EmailNotificationsComponent />
       <InboxNotificationsComponent />
       <ShortlinkPreferenceComponent />
+      <AutoLinkPreviewComponent />
       <DeleteAccountComponent />
     </div>
   );

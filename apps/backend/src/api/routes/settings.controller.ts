@@ -6,6 +6,7 @@ import {
   HttpException,
   Param,
   Post,
+  Put,
 } from '@nestjs/common';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
 import { GetUserFromRequest } from '@gitroom/nestjs-libraries/user/user.from.request';
@@ -14,8 +15,10 @@ import { CheckPolicies } from '@gitroom/backend/services/auth/permissions/permis
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
 import { AddTeamMemberDto } from '@gitroom/nestjs-libraries/dtos/settings/add.team.member.dto';
 import { AdminAddTeamMemberDto } from '@gitroom/nestjs-libraries/dtos/settings/admin.add.team.member.dto';
+import { UpdateTeamMemberRoleDto } from '@gitroom/nestjs-libraries/dtos/settings/update.team.member.role.dto';
 import { ShortlinkPreferenceDto } from '@gitroom/nestjs-libraries/dtos/settings/shortlink-preference.dto';
 import { InboxNotificationsDto } from '@gitroom/nestjs-libraries/dtos/settings/inbox-notifications.dto';
+import { AutoLinkPreviewDto } from '@gitroom/nestjs-libraries/dtos/settings/auto-link-preview.dto';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthorizationActions, Sections } from '@gitroom/backend/services/auth/permissions/permission.exception.class';
 
@@ -61,6 +64,23 @@ export class SettingsController {
     return this._organizationService.addTeamMemberByEmail(org, body);
   }
 
+  @Put('/team/:id')
+  @CheckPolicies(
+    [AuthorizationActions.Create, Sections.TEAM_MEMBERS],
+    [AuthorizationActions.Create, Sections.ADMIN]
+  )
+  updateTeamMemberRole(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: UpdateTeamMemberRoleDto
+  ) {
+    return this._organizationService.updateTeamMemberRole(
+      org,
+      id,
+      body.role as 'USER' | 'ADMIN'
+    );
+  }
+
   @Delete('/team/:id')
   @CheckPolicies(
     [AuthorizationActions.Create, Sections.TEAM_MEMBERS],
@@ -104,6 +124,23 @@ export class SettingsController {
     return this._organizationService.updateInboxNotifications(
       org.id,
       body.emails
+    );
+  }
+
+  @Get('/auto-link-preview')
+  async getAutoLinkPreview(@GetOrgFromRequest() org: Organization) {
+    return this._organizationService.getAutoLinkPreview(org.id);
+  }
+
+  @Post('/auto-link-preview')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
+  async updateAutoLinkPreview(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: AutoLinkPreviewDto
+  ) {
+    return this._organizationService.updateAutoLinkPreview(
+      org.id,
+      body.autoLinkPreview
     );
   }
 }
