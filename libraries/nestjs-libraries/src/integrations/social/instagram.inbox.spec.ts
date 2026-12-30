@@ -47,6 +47,24 @@ describe('Instagram inbox with a stored "page___user" token', () => {
     ]);
   });
 
+  it('describes the post behind a comment with the page token only', async () => {
+    const { provider, fetch } = providerAnswering({
+      '/media-1': {
+        caption: 'Post',
+        permalink: 'https://www.instagram.com/reel/abc/',
+      },
+    });
+
+    await expect(
+      provider.postSummary('ig-1', 'media-1', STORED_TOKEN)
+    ).resolves.toEqual({
+      postId: 'media-1',
+      postText: 'Post',
+      postUrl: 'https://www.instagram.com/reel/abc/',
+    });
+    expect(tokenOf(String(fetch.mock.calls[0][0]))).toBe(PAGE_TOKEN);
+  });
+
   it('replies to a comment with the page token only', async () => {
     const { provider, fetch } = providerAnswering({
       '/comment-1/replies': { id: 'reply-1' },

@@ -7,6 +7,18 @@ import {
 } from '@nestjs/common';
 import { IntegrationRepository } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { InboxRepository } from '@gitroom/nestjs-libraries/database/prisma/integrations/inbox.repository';
+import { PostStatsRepository } from '@gitroom/nestjs-libraries/database/prisma/integrations/post-stats.repository';
+import {
+  COMMENT_COUNTS_TIMEOUT_MS,
+  COMMENTED_POSTS_AT_ONCE,
+  COMMENTED_POSTS_LOCK_S,
+  COMMENTED_POSTS_PAUSE_MS,
+  COMMENTED_POSTS_TIMEOUT_MS,
+  CommentedPostRead,
+  countsToSave,
+  postsToRead,
+  shouldStop,
+} from '@gitroom/nestjs-libraries/database/prisma/integrations/inbox.commented-posts';
 import {
   findPostPreview,
   indexPostPreviews,
@@ -39,7 +51,7 @@ import {
 import { IntegrationTimeDto } from '@gitroom/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
 import { PlugDto } from '@gitroom/nestjs-libraries/dtos/plugs/plug.dto';
-import { difference, uniq } from 'lodash';
+import { chunk, difference, uniq, uniqBy } from 'lodash';
 import utc from 'dayjs/plugin/utc';
 import { AutopostRepository } from '@gitroom/nestjs-libraries/database/prisma/autopost/autopost.repository';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
@@ -66,7 +78,8 @@ export class IntegrationService {
     private _refreshIntegrationService: RefreshIntegrationService,
     private _temporalService: TemporalService,
     private _inboxRepository: InboxRepository,
-    private _encryptionService: EncryptionService
+    private _encryptionService: EncryptionService,
+    private _postStatsRepository: PostStatsRepository
   ) {}
 
   async changeActiveCron(orgId: string) {
@@ -847,29 +860,41 @@ export class IntegrationService {
           integration.name
         );
 
-        fresh = await this._inboxRepository.upsertMany(
-          org,
-          integration.id,
-          kind,
-          comments.map((c) => ({
-            externalId: c.id,
-            authorName: c.authorName,
-            authorId: c.authorId,
-            content: c.message || '',
-            permalink: c.permalink,
-            parentId: c.parentId,
-            postId: c.postId,
-            postText: c.postText,
-            postUrl: c.postUrl,
-            happenedAt: new Date(c.createdAt),
-            isOwn:
-              !!(c.authorId && ownIds.has(String(c.authorId))) ||
-              !!(
-                c.authorName &&
-                ownHandles.has(c.authorName.replace(/^@/, '').toLowerCase())
-              ),
-          }))
-        );
+        const save = (items: SocialComment[]) =>
+          this._inboxRepository.upsertMany(
+            org,
+            integration.id,
+            kind,
+            items.map((c) => ({
+              externalId: c.id,
+              authorName: c.authorName,
+              authorId: c.authorId,
+              content: c.message || '',
+              permalink: c.permalink,
+              parentId: c.parentId,
+              postId: c.postId,
+              postText: c.postText,
+              postUrl: c.postUrl,
+              happenedAt: new Date(c.createdAt),
+              isOwn:
+                !!(c.authorId && ownIds.has(String(c.authorId))) ||
+                !!(
+                  c.authorName &&
+                  ownHandles.has(c.authorName.replace(/^@/, '').toLowerCase())
+                ),
+            }))
+          );
+
+        fresh = [
+          ...(await save(comments)),
+          ...(await this.syncCommentedPosts(
+            integration,
+            provider,
+            token,
+            comments,
+            save
+          )),
+        ];
       } else {
         if (!provider?.conversations) return [];
 
@@ -911,6 +936,117 @@ export class IntegrationService {
       );
       return [];
     }
+  }
+
+  /**
+   * Comments recentComments does not reach: under promoted creatives, which a
+   * profile never lists, and under posts older than its newest few. A post is
+   * read only when its comment count, kept by the statistics sync, has moved
+   * since the last time.
+   *
+   * Never throws: a failure here is not a failure of the channel, and whatever
+   * was not read waits for the next run.
+   */
+  private async syncCommentedPosts(
+    integration: any,
+    provider: SocialProvider,
+    token: string,
+    justRead: SocialComment[],
+    save: (
+      comments: SocialComment[]
+    ) => ReturnType<InboxRepository['upsertMany']>
+  ) {
+    const fresh: Awaited<ReturnType<typeof save>> = [];
+    if (!provider.comments || !provider.postSummary) {
+      return fresh;
+    }
+
+    const key = `inbox:comment-counts:${integration.id}`;
+    const deadline = Date.now() + COMMENTED_POSTS_TIMEOUT_MS;
+    // Without Redis its commands wait for a connection instead of failing.
+    const redis = <T>(command: Promise<T>) =>
+      this.withTimeout(command, COMMENT_COUNTS_TIMEOUT_MS, key);
+
+    // What recentComments returns: each comment with the post it sits under.
+    const read = async (releaseId: string) => {
+      const post = await provider.postSummary!(
+        integration.internalId,
+        releaseId,
+        token
+      );
+      const comments = await provider.comments!(
+        integration.internalId,
+        post.postId,
+        token
+      );
+      return comments.map((c) => ({ ...c, ...post }));
+    };
+
+    try {
+      const posts = await this._postStatsRepository.commentedPosts(
+        integration.id
+      );
+      const due = postsToRead(
+        posts,
+        await redis(ioRedis.hgetall(key)),
+        justRead
+      );
+
+      // An answer from the panel syncs its channel as well: two runs at once
+      // would ask the platform about the same posts.
+      if (
+        !due.length ||
+        !(await redis(
+          ioRedis.set(`${key}:lock`, '1', 'EX', COMMENTED_POSTS_LOCK_S, 'NX')
+        ))
+      ) {
+        return fresh;
+      }
+
+      for (const batch of chunk(due, COMMENTED_POSTS_AT_ONCE)) {
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          break;
+        }
+
+        const reads = await Promise.all(
+          batch.map(async (post): Promise<CommentedPostRead> => {
+            try {
+              const comments = await this.withTimeout(
+                read(post.releaseId),
+                left,
+                integration.name
+              );
+              fresh.push(...(await save(comments)));
+              return { post, result: 'read' };
+            } catch (err: any) {
+              console.error(
+                `Inbox: comments of post ${post.releaseId} not read:`,
+                this.describeError(err?.details?.[0] ?? err)
+              );
+              return {
+                post,
+                result: provider.isPostGone?.(err) ? 'gone' : 'failed',
+              };
+            }
+          })
+        );
+
+        await redis(ioRedis.hset(key, countsToSave(reads)));
+        if (shouldStop(reads)) {
+          break;
+        }
+        await timer(COMMENTED_POSTS_PAUSE_MS);
+      }
+    } catch (err: any) {
+      console.error(
+        `Inbox: older and promoted posts of ${integration.name} not read:`,
+        this.describeError(err)
+      );
+    }
+
+    // A promoted reel has two rows in the statistics, both with its comments.
+    return uniqBy(fresh, 'externalId');
   }
 
   /** Syncs every channel of an organization, in parallel. */

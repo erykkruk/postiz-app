@@ -168,6 +168,20 @@ export interface ISocialMediaIntegration {
     options?: CommentsQuery
   ): Promise<SocialComment[]>;
 
+  // The post behind comments read with `comments` instead of recentComments. A
+  // provider that has it gets its older and promoted posts read too, the ones
+  // recentComments does not list. Never throws: a comment without a description
+  // is still worth showing.
+  postSummary?(
+    id: string,
+    postId: string,
+    accessToken: string
+  ): Promise<SocialPostSummary>;
+
+  // Whether `comments` failed for good: the post was deleted or a permission is
+  // missing. A rate limit or an outage is not that, asking later helps.
+  isPostGone?(err: any): boolean;
+
   // Comment moderation. Hiding is gentler than deleting: the comment disappears
   // for everyone else while its author still sees it, so nobody comes back angry.
   hideComment?(
@@ -266,6 +280,13 @@ export type SocialComment = {
   isOwnComment?: boolean; // Undefined when the platform gives no way to tell
   replies?: SocialComment[]; // Only filled by providers that return them inline
   postId?: string; // Publication the comment sits under, filled by recentComments
+  postText?: string;
+  postUrl?: string;
+};
+
+// The post a comment sits under, the same fields recentComments fills.
+export type SocialPostSummary = {
+  postId: string; // The id to read its comments with, see `comments`
   postText?: string;
   postUrl?: string;
 };

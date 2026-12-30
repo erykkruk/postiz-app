@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
+import { CommentedPost } from '@gitroom/nestjs-libraries/database/prisma/integrations/inbox.commented-posts';
+import { PostStatMetrics } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 
 /**
  * A local copy of how each published post performed.
@@ -191,6 +193,25 @@ export class PostStatsRepository {
         lastError: error || null,
       },
     });
+  }
+
+  /** Posts of one channel that have comments, promoted ones too, newest first. */
+  async commentedPosts(integrationId: string): Promise<CommentedPost[]> {
+    const rows = await this._stats.model.postStat.findMany({
+      where: { integrationId, metrics: { path: ['comments'], gt: 0 } },
+      orderBy: { publishedAt: { sort: 'desc', nulls: 'last' } },
+      select: {
+        releaseId: true,
+        source: true,
+        publishedAt: true,
+        metrics: true,
+      },
+    });
+
+    return rows.map(({ metrics, ...post }) => ({
+      ...post,
+      comments: (metrics as PostStatMetrics).comments!,
+    }));
   }
 
   forPost(org: string, postIds: string[]) {

@@ -14,6 +14,7 @@ import {
   SocialCommentReply,
   SocialConversation,
   SocialMessage,
+  SocialPostSummary,
   SocialProvider,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
@@ -63,6 +64,10 @@ const clickNames = {
 // Editing the AI self-disclosure of a Page post only exists from v27.0
 const META_AI_DISCLOSURE_API_VERSION = 'v27.0';
 const AI_DISCLOSURE_TIMEOUT = 30_000;
+// Graph error codes that do not pass with time: a missing capability (3) or
+// permission (10), and an object that was deleted or is hidden from us (100).
+// Every code from 200 to 299 is a missing permission too.
+const META_FINAL_ERRORS = [3, 10, 100];
 // Below the 8 minutes the blocking post() of the old workflows waits
 const AI_VIDEO_WAIT = 7 * 60 * 1000;
 
@@ -1379,6 +1384,50 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     );
 
     return perPost.flat();
+  }
+
+  // A reel we published is stored under its video id, and a video has no
+  // `message`. Its comments are read through its page post, the id
+  // recentComments uses, so a comment always has the same id in the inbox.
+  async postSummary(
+    id: string,
+    postId: string,
+    accessToken: string
+  ): Promise<SocialPostSummary> {
+    const isReel = !postId.includes('_');
+    const post = await this.softJson(
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${postId}` +
+        `?fields=permalink_url,${isReel ? 'post_id,description' : 'message'}` +
+        `&access_token=${accessToken}`,
+      'read post'
+    );
+    if (!post) {
+      return { postId };
+    }
+
+    return {
+      postId: post.post_id ? `${id}_${post.post_id}` : postId,
+      postText: post.message || post.description || '',
+      postUrl: this.absoluteUrl(post.permalink_url),
+    };
+  }
+
+  isPostGone(err: any) {
+    return FacebookProvider.metaPostGone(err);
+  }
+
+  // Shared with the Instagram provider, both get the same errors from Graph
+  static metaPostGone(err: any): boolean {
+    try {
+      const { code, is_transient } = JSON.parse(err.details[0].json).error;
+      return (
+        !is_transient &&
+        (META_FINAL_ERRORS.includes(code) || (code >= 200 && code <= 299))
+      );
+    } catch {
+      // not an answer from Graph: the network, or our own time limit
+      return false;
+    }
   }
 
   // Private conversations of the page. Requires the pages_messaging permission -

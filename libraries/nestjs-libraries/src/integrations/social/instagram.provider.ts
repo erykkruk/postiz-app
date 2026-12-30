@@ -13,6 +13,7 @@ import {
   SocialCommentReply,
   SocialConversation,
   SocialMessage,
+  SocialPostSummary,
   SocialProvider,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
@@ -1583,6 +1584,32 @@ export class InstagramProvider
     );
 
     return perPost.flat();
+  }
+
+  async postSummary(
+    id: string,
+    postId: string,
+    token: string
+  ): Promise<SocialPostSummary> {
+    const [accessToken] = token.split('___');
+    const media = await this.softJson(
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${postId}` +
+        `?fields=caption,permalink&access_token=${accessToken}`,
+      'read media'
+    );
+    if (!media) {
+      return { postId };
+    }
+
+    return {
+      postId,
+      postText: media.caption || '',
+      postUrl: media.permalink,
+    };
+  }
+
+  isPostGone(err: any) {
+    return FacebookProvider.metaPostGone(err);
   }
 
   // Rozmowy na Instagramie ida przez powiazana strone Facebooka
