@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
+import { LiveConversation } from '@gitroom/nestjs-libraries/database/prisma/integrations/inbox.commented-posts';
 
 /**
  * A local copy of the comments and conversations from the platforms.
@@ -90,6 +91,25 @@ export class InboxRepository {
       },
       orderBy: { happenedAt: 'asc' },
       take: 500,
+    });
+  }
+
+  /** Posts other people commented under since a moment, newest comment first. */
+  liveConversations(
+    integrationId: string,
+    since: Date
+  ): Promise<LiveConversation[]> {
+    return this._items.model.inboxItem.findMany({
+      where: {
+        integrationId,
+        kind: 'comment',
+        isOwn: false,
+        postId: { not: null },
+        happenedAt: { gte: since },
+      },
+      orderBy: { happenedAt: 'desc' },
+      distinct: ['postId'],
+      select: { postId: true, postText: true, postUrl: true },
     });
   }
 

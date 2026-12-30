@@ -1,5 +1,10 @@
 import 'reflect-metadata';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  COMMENTED_POSTS_AT_ONCE,
+  LIVE_CONVERSATION_DAYS,
+  LiveConversation,
+} from './inbox.commented-posts';
 import { IntegrationService } from './integration.service';
 
 const redis = vi.hoisted(() => ({
@@ -43,7 +48,11 @@ const ad = (releaseId: string) => ({
   publishedAt: new Date('2026-12-01T10:00:00Z'),
 });
 
-const setup = (releaseIds: string[], over: Record<string, unknown> = {}) => {
+const setup = (
+  releaseIds: string[],
+  over: Record<string, unknown> = {},
+  conversations: LiveConversation[] = []
+) => {
   const provider = {
     recentComments: vi.fn(async () => [comment('recent')]),
     comments: vi.fn(async (_: string, postId: string) => [
@@ -59,6 +68,9 @@ const setup = (releaseIds: string[], over: Record<string, unknown> = {}) => {
   const inbox = {
     upsertMany: vi.fn(
       async (_: string, __: string, ___: string, items) => items
+    ),
+    liveConversations: vi.fn(
+      async (_: string, __: Date): Promise<LiveConversation[]> => conversations
     ),
     saveSync: vi.fn(),
   };
@@ -132,11 +144,9 @@ describe('comments under promoted and older posts', () => {
 
     expect(activity.map((a) => a.content)).toContain('text of under-fine');
     // Asked again next time only about the one that may still answer
-    expect(redis.hset.mock.calls[0][1]).toEqual({
-      deleted: '1',
-      limited: 'retry',
-      fine: '1',
-    });
+    expect(
+      Object.assign({}, ...redis.hset.mock.calls.map(([, counts]) => counts))
+    ).toEqual({ deleted: 'gone:1', limited: 'retry', fine: '1' });
     expect(inbox.saveSync).toHaveBeenCalledWith('org', CHANNEL.id, 'comment');
   });
 
@@ -148,7 +158,7 @@ describe('comments under promoted and older posts', () => {
 
     await sync();
 
-    expect(comments).toHaveBeenCalledTimes(3);
+    expect(comments).toHaveBeenCalledTimes(COMMENTED_POSTS_AT_ONCE);
   });
 
   it('are left for the next run when Redis does not answer', async () => {
@@ -164,23 +174,48 @@ describe('comments under promoted and older posts', () => {
     expect(inbox.saveSync).toHaveBeenCalledWith('org', CHANNEL.id, 'comment');
   });
 
-  it('are left alone while another run reads the channel', async () => {
-    redis.set.mockResolvedValue(null);
-    const { provider, sync } = setup(['ad-1']);
+  it('come back under a live conversation without asking about its post', async () => {
+    redis.hgetall.mockResolvedValue({ 'ad-1': '1' });
+    const known = { postText: 'text of ad-1', postUrl: 'https://fb.com/ad-1' };
+    const { inbox, provider, sync } = setup(['ad-1'], {}, [
+      { postId: 'ad-1', ...known },
+    ]);
 
     await sync();
 
-    expect(provider.comments).not.toHaveBeenCalled();
+    expect(provider.comments).toHaveBeenCalledTimes(1);
+    expect(provider.postSummary).not.toHaveBeenCalled();
+    expect(inbox.upsertMany.mock.calls[1][3]).toMatchObject([
+      { externalId: 'under-ad-1', postId: 'ad-1', ...known },
+    ]);
+    const daysBack =
+      (Date.now() - inbox.liveConversations.mock.calls[0][1].getTime()) /
+      (24 * 3600 * 1000);
+    expect(Math.round(daysBack)).toBe(LIVE_CONVERSATION_DAYS);
+  });
+
+  it('while another run works on the backlog only live conversations are read', async () => {
+    redis.set.mockResolvedValue(null);
+    const { provider, sync } = setup(['ad-1'], {}, [
+      { postId: 'live', postText: '', postUrl: null },
+    ]);
+
+    await sync();
+
+    expect(provider.comments.mock.calls.map(([, postId]) => postId)).toEqual([
+      'live',
+    ]);
   });
 
   it('are not looked for on a platform that lists every comment', async () => {
-    const { provider, stats, sync } = setup(['ad-1'], {
+    const { inbox, provider, stats, sync } = setup(['ad-1'], {
       postSummary: undefined,
     });
 
     await sync();
 
     expect(stats.commentedPosts).not.toHaveBeenCalled();
+    expect(inbox.liveConversations).not.toHaveBeenCalled();
     expect(provider.comments).not.toHaveBeenCalled();
   });
 });

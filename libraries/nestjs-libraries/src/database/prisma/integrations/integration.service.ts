@@ -14,9 +14,12 @@ import {
   COMMENTED_POSTS_LOCK_S,
   COMMENTED_POSTS_PAUSE_MS,
   COMMENTED_POSTS_TIMEOUT_MS,
-  CommentedPostRead,
   countsToSave,
+  LIVE_CONVERSATION_DAYS,
+  PostRead,
   postsToRead,
+  PostToRead,
+  RECENT_COMMENTS_LIMIT,
   shouldStop,
 } from '@gitroom/nestjs-libraries/database/prisma/integrations/inbox.commented-posts';
 import {
@@ -855,7 +858,9 @@ export class IntegrationService {
         );
 
         const comments = await this.withTimeout(
-          provider.recentComments(integration.internalId, token, { limit: 10 }),
+          provider.recentComments(integration.internalId, token, {
+            limit: RECENT_COMMENTS_LIMIT,
+          }),
           90000,
           integration.name
         );
@@ -941,8 +946,8 @@ export class IntegrationService {
   /**
    * Comments recentComments does not reach: under promoted creatives, which a
    * profile never lists, and under posts older than its newest few. A post is
-   * read only when its comment count, kept by the statistics sync, has moved
-   * since the last time.
+   * read when somebody commented under it lately, or when its comment count,
+   * kept by the statistics sync, has moved since the last time.
    *
    * Never throws: a failure here is not a failure of the channel, and whatever
    * was not read waits for the next run.
@@ -968,12 +973,10 @@ export class IntegrationService {
       this.withTimeout(command, COMMENT_COUNTS_TIMEOUT_MS, key);
 
     // What recentComments returns: each comment with the post it sits under.
-    const read = async (releaseId: string) => {
-      const post = await provider.postSummary!(
-        integration.internalId,
-        releaseId,
-        token
-      );
+    const read = async ({ postId, summary }: PostToRead) => {
+      const post =
+        summary ||
+        (await provider.postSummary!(integration.internalId, postId, token));
       const comments = await provider.comments!(
         integration.internalId,
         post.postId,
@@ -983,25 +986,20 @@ export class IntegrationService {
     };
 
     try {
-      const posts = await this._postStatsRepository.commentedPosts(
-        integration.id
-      );
-      const due = postsToRead(
-        posts,
-        await redis(ioRedis.hgetall(key)),
-        justRead
-      );
-
-      // An answer from the panel syncs its channel as well: two runs at once
-      // would ask the platform about the same posts.
-      if (
-        !due.length ||
-        !(await redis(
+      const due = postsToRead({
+        posts: await this._postStatsRepository.commentedPosts(integration.id),
+        conversations: await this._inboxRepository.liveConversations(
+          integration.id,
+          dayjs().subtract(LIVE_CONVERSATION_DAYS, 'day').toDate()
+        ),
+        counts: await redis(ioRedis.hgetall(key)),
+        justRead,
+        // Every answer from the panel syncs its channel: the conversation has to
+        // come back each time, a share of the backlog only once in a while.
+        liveOnly: !(await redis(
           ioRedis.set(`${key}:lock`, '1', 'EX', COMMENTED_POSTS_LOCK_S, 'NX')
-        ))
-      ) {
-        return fresh;
-      }
+        )),
+      });
 
       for (const batch of chunk(due, COMMENTED_POSTS_AT_ONCE)) {
         const left = deadline - Date.now();
@@ -1010,10 +1008,10 @@ export class IntegrationService {
         }
 
         const reads = await Promise.all(
-          batch.map(async (post): Promise<CommentedPostRead> => {
+          batch.map(async (post): Promise<PostRead> => {
             try {
               const comments = await this.withTimeout(
-                read(post.releaseId),
+                read(post),
                 left,
                 integration.name
               );
@@ -1021,7 +1019,7 @@ export class IntegrationService {
               return { post, result: 'read' };
             } catch (err: any) {
               console.error(
-                `Inbox: comments of post ${post.releaseId} not read:`,
+                `Inbox: comments of post ${post.postId} not read:`,
                 this.describeError(err?.details?.[0] ?? err)
               );
               return {
